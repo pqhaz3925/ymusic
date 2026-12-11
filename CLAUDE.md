@@ -1,7 +1,7 @@
 # ymusic
 
 Personal Yandex Music client: a Rust core (port of MarshalX/yandex-music-api, exposed through
-UniFFI) with a SwiftUI iPhone app (iOS 26, Liquid Glass) and a minimal Mac app on the same core.
+UniFFI) with a SwiftUI iPhone app (iOS 26, Liquid Glass) and a native Mac app on the same core.
 UI language is Russian; code comments are English.
 
 ## Layout
@@ -44,14 +44,20 @@ UI language is Russian; code comments are English.
   `lossless` FLAC ~940 — all fast-start MP4 (measured). The controller lowers the *requested*
   quality on stalls / low measured throughput and raises it again when the link measures healthy
   twice; each new track simply asks for `quality.effective`.
-- **Nothing may run per frame in SwiftUI.** The wave backdrop is a small `CAMetalLayer` drawable
-  (0.5 px/pt on the phone, 1 px/pt on a Mac) on its own display link (`WaveRenderer.swift`), paused
-  when hidden / backgrounded / hot. The analyser (`SpectrumAnalyzer`: bands, loudness, kick and
-  hat onsets) stamps its results with media time into `SpectrumSource` (a lock, not observation);
-  the renderer reads "what sounds now" from it, and the FFT runs only while a visualiser is on
-  screen. `WaveDynamics.swift` turns those into motion: whatever bends the picture's geometry must
-  be fed slow or eased values, or the shapes twitch. No `TimelineView`, timers or repeat-forever animations in views; the
-  player publishes `elapsed` twice a second and only while the app is in the foreground.
+- **Animation.** Keep per-frame work out of SwiftUI. `WaveRenderer.swift` drives a
+  `CAMetalLayer` at up to one pixel per point, capped at 512 pixels wide on iPhone
+  and 1600 on Mac. Visibility and motion settings gate the display link and FFT.
+  `SpectrumAnalyzer` timestamps the bands, onsets and sustained notes in `SpectrumSource`.
+  `WaveDynamics.swift` integrates velocities into forward travel. Keep the pigment
+  behind the edge during acceleration and let it catch up when the hit fades.
+  Change velocity on a beat instead of scaling a displacement by the decaying
+  hit envelope, which would pull the shape back. Keep the Swift and Metal layouts
+  of `WaveUniforms` in sync. Avoid `TimelineView`, timers and repeating animations
+  in SwiftUI views. The player publishes elapsed time twice a second in the foreground.
+- **Verification.** Run `scripts/test.sh` for the whole suite, including Rust, or
+  `scripts/test-wave.sh` for player regressions and motion at
+  15, 30, 60 and 120 fps. Run `scripts/tests/app-model.sh` for queued reports and
+  account switching. Both use temporary local fixtures.
 - **My Wave tuning** (`WaveTuning` in `Core/Models.swift`): activity / character / mood / language
   travel inside the station id as extra seeds (`user:onyourwave,settingMoodEnergy:calm`); the core
   splits on commas when it opens the rotor session.
@@ -65,9 +71,10 @@ every 2 s; `-ymPlay wave|liked|downloads`, `-ymOffline YES|NO`, `-ymQuality lq|n
 `-ymThrottleKbps N [-ymThrottleSeconds S]` (weak-link simulator for audio fetches), `-ymSkipEvery S`,
 `-ymToken <token>` (sign in without the OAuth sheet). `-ymOffline` / `-ymQuality` persist: reset them.
 
+- `scripts/wave-stand.sh dump|clip <audio file> …` — the wave backdrop without the app: the real
+  analyser, smoother and shader over a track file. `dump` prints what they produce per display
+  frame (hits, levels, flow speed), `clip` renders an mp4 with the track's audio. Check a change
+  on several genres. Keep source audio and private captures outside the published docs.
 - `scripts/perf-ios.sh <seconds> [args]` — run on the phone with the probe and print its lines.
 - `scripts/sys-trace-ios.sh <name> <seconds>` — system-wide trace (watch `backboardd`); xctrace
   intermittently says "Waiting for device to boot", just rerun.
-
-Reference numbers (iPhone 16 Pro, lossless stream): home idle ≈ 2 % of one core, My Wave playing on
-screen ≈ 5.5 %, playing in the background ≈ 0.1–0.2 %.
