@@ -1,0 +1,151 @@
+// From the repo root, build this standalone check with
+// swiftc -O scripts/tests/WaveMotionTests.swift ios/YaMusic/Core/Audio/{SpectrumSource,PlayheadClock}.swift \
+//   ios/YaMusic/UI/Components/WaveDynamics.swift -o /tmp/wave-motion && /tmp/wave-motion
+import Foundation
+
+@main
+enum WaveMotionTests {
+    static func main() {
+        for fps in [15, 30, 60, 120] {
+            run(fps: fps)
+            checkRidgeLight(fps: fps)
+            checkPigment(fps: fps)
+            checkBassBreak(fps: fps)
+            print("Wave motion passed at \(fps) fps")
+        }
+    }
+
+    static func checkBassBreak(fps: Int) {
+        var motion = WaveSmoother()
+        func step(_ bass: Float = 0, drop: Bool = false) {
+            var frame = SpectrumFrame.zero
+            frame.heft = bass
+            frame.tempoHz = 2
+            if drop {
+                frame.lowHitAt = 10
+                frame.lowHit = 1
+                frame.drop = 1
+            }
+            motion.step(dt: 1.0 / Double(fps), frame: frame, isPlaying: true, palette: [])
+        }
+        // A bassless intro and ordinary spaces between kicks stay unchanged.
+        for _ in 0..<(4 * fps) { step() }
+        precondition(motion.uniforms.ink.w == 0)
+        for i in 0..<(4 * fps) { step(i % fps == 0 ? 1 : 0) }
+        precondition(motion.uniforms.ink.w == 0)
+        for _ in 0..<(2 * fps) { step() }
+        let shadow = motion.uniforms.ink.w
+        precondition(shadow > 0.85)
+        var paused = motion
+        for _ in 0..<(6 * fps) {
+            paused.step(dt: 1.0 / Double(fps), frame: .zero, isPlaying: false, palette: [])
+        }
+        precondition(paused.isAtRest)
+        step(1, drop: true)
+        let onset = motion.uniforms
+        precondition(onset.ink.w < shadow && onset.ink.w > 0.5)
+        precondition(onset.bolt.w == 1 && onset.bolt.z == 0)
+        precondition(onset.bolt.x == onset.thunder0.x && onset.bolt.y == onset.thunder0.y)
+        for _ in 0..<fps { step(1) }
+        precondition(motion.uniforms.ink.w < 0.004)
+        for _ in 0..<(3 * fps) { step() }
+        motion.snap(palette: [], isPlaying: false)
+        precondition(motion.uniforms.ink.w == 0 && motion.uniforms.bolt.w == 0)
+    }
+
+    static func checkPigment(fps: Int) {
+        var motion = WaveSmoother()
+        var frame = SpectrumFrame.zero
+        let dt = 1.0 / Double(fps)
+        func step(_ tone: Float) {
+            frame.sustainedTone = tone
+            motion.step(dt: dt, frame: frame, isPlaying: true, palette: [])
+        }
+        step(1)
+        let start = motion.uniforms.dye
+        precondition(start.x > start.y && start.y > start.z && start.z > start.w)
+        for _ in 0..<fps { step(1) }
+        for _ in 0..<(fps / 5) { step(0) }
+        let tail = motion.uniforms.dye
+        precondition(tail.x < 0.2 && tail.w > 0.65)
+        for _ in 0..<(3 * fps) { step(0) }
+        precondition(motion.uniforms.dye.max() < 0.004)
+        step(1)
+        motion.snap(palette: [], isPlaying: false)
+        precondition(motion.uniforms.dye == .zero)
+    }
+
+    static func checkRidgeLight(fps: Int) {
+        var motion = WaveSmoother()
+        let dt = 1.0 / Double(fps)
+        func step(mid: Double? = nil, snap: Float = 0) {
+            var frame = SpectrumFrame.zero
+            if let mid {
+                frame.midHitAt = mid
+                frame.midHit = 1
+            }
+            frame.snap = snap
+            motion.step(dt: dt, frame: frame, isPlaying: true, palette: [])
+        }
+        step(mid: 1, snap: 0.35)
+        let slot = motion.ridge0.w > 0 ? 0 : 1
+        step(snap: 0.8)
+        let peak: Float = dt < 0.05 ? 0.8 : 0.35
+        precondition(motion.uniforms.ridgeEdge[slot] == peak)
+        for _ in 0..<Int(ceil(0.08 / dt)) { step() }
+        step(snap: 1)
+        precondition(motion.uniforms.ridgeEdge[slot] == peak)
+        step(mid: 1.2)
+        precondition(motion.uniforms.ridgeEdge[1 - slot] == 0)
+        precondition(motion.uniforms.ridgeEdge[slot] == peak)
+        motion.snap(palette: [], isPlaying: false)
+        precondition(motion.uniforms.ridgeEdge == .zero)
+    }
+
+    static func run(fps: Int) {
+        var motion = WaveSmoother()
+        let dt = 1.0 / Double(fps)
+        func step(hit: Double? = nil, sub: Float = 0, playing: Bool = true) {
+            var frame = SpectrumFrame.zero
+            frame.heft = sub
+            if let hit {
+                frame.lowHitAt = hit
+                frame.lowHit = 1
+            }
+            let before = motion.uniforms
+            motion.step(dt: dt, frame: frame, isPlaying: playing, palette: [])
+            let after = motion.uniforms
+            // A swirl may turn in either direction. Neither transport clock may rewind.
+            func check(_ delta: Float, period: Float) {
+                let advance = delta < -period / 2 ? delta + period : delta
+                precondition(advance >= -0.00001 && advance < Float(8 * dt))
+            }
+            for i in 0..<4 {
+                check(after.fluid[i] - before.fluid[i], period: 2 * .pi)
+            }
+            for i in 0..<3 {
+                check(after.ink[i] - before.ink[i], period: i == 2 ? Float(WaveSmoother.period) : 2 * .pi)
+            }
+        }
+
+        // One stroke, then silence. The paint catches up without losing the displacement.
+        step(hit: 1)
+        let first = motion.uniforms
+        let side = first.fluid.x > first.fluid.y ? 0 : 1
+        precondition(first.ink[side] > 0 && first.ink[side] < first.fluid[side])
+        for _ in 0..<(fps * 4) { step() }
+        let settled = motion.uniforms
+        precondition(settled.fluid[side] > first.fluid[side])
+        precondition(abs(settled.ink[side] - settled.fluid[side]) < 0.0001)
+
+        // Exercise phase wraps under dense percussion, then pause and draw a still.
+        for i in 0..<(fps * 30) {
+            step(hit: 5 + floor(Double(i) * dt * 9) / 9, sub: 1)
+        }
+        for _ in 0..<(fps * 6) { step(playing: false) }
+        precondition(motion.isAtRest)
+        let paused = motion.uniforms
+        motion.snap(palette: [], isPlaying: false)
+        precondition(motion.uniforms.fluid == paused.fluid && motion.uniforms.ink == paused.ink)
+    }
+}
