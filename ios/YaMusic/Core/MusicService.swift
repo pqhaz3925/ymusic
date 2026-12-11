@@ -1,13 +1,33 @@
 import Foundation
 import YmBindings
 
+/// A station can be restarted while the previous session still has feedback in flight.
+/// Keep these identifiers on queue entries, not in the library's persistent Track model.
+nonisolated struct WaveOrigin: Sendable, Equatable {
+    let sessionId: String
+    let batchId: String?
+}
+
+nonisolated struct WaveBatch: Sendable {
+    let origin: WaveOrigin
+    let tracks: [Track]
+}
+
+nonisolated struct WaveFeedbackReport: Sendable {
+    let id = UUID()
+    let origin: WaveOrigin
+    let trackId: String
+    let event: WaveFeedback
+    let timestamp: String
+}
+
 /// Everything the UI needs from the backend. `RustMusicService` implements it over the
 /// Rust core; `MockMusicService` is used when signed out and in previews.
 protocol MusicService: Sendable {
     func home() async throws -> HomeFeed
     /// Next batch of tracks for a wave station. `queue` = ids already played/queued.
-    func waveTracks(stationId: String, queue: [String]) async throws -> [Track]
-    func waveFeedback(stationId: String, track: Track?, event: WaveFeedback) async
+    func waveTracks(stationId: String, queue: [String], sessionId: String?) async throws -> WaveBatch
+    func waveFeedback(_ report: WaveFeedbackReport) async throws
     /// Resolve a stream at (up to) `quality`. `codecs` narrows what the server may answer
     /// with; empty = anything. The URL is signed and short-lived: resolve again, don't store.
     func stream(for track: Track, quality: AudioQuality, codecs: [String]) async throws -> StreamSource
@@ -16,19 +36,24 @@ protocol MusicService: Sendable {
     /// Ids only, newest first. Cheap; used to paint hearts.
     func likedIds() async throws -> [String]
     func setLiked(_ liked: Bool, track: Track) async throws
+    func setDisliked(_ disliked: Bool, track: Track) async throws
     func myPlaylists() async throws -> [Playlist]
     func likedAlbums() async throws -> [Album]
     func likedArtists() async throws -> [Artist]
     /// Not valid for `.downloads` (that one is served by `TrackStore`).
     func tracks(of destination: Destination) async throws -> [Track]
     /// Tell the service a track was listened to (feeds history / recommendations).
-    func reportPlay(track: Track, playedSeconds: Double, fromCache: Bool) async
+    func reportPlay(_ report: PlayReport) async throws
+    /// Drop pooled HTTP connections after a network switch or wake from sleep.
+    func resetConnections()
 }
 
 extension MusicService {
     func stream(for track: Track, quality: AudioQuality) async throws -> StreamSource {
         try await stream(for: track, quality: quality, codecs: [])
     }
+
+    func resetConnections() {}
 }
 
 extension Error {
@@ -82,8 +107,11 @@ struct MockMusicService: MusicService {
             ])
     }
 
-    func waveTracks(stationId: String, queue: [String]) async throws -> [Track] { Self.sampleTracks.shuffled() }
-    func waveFeedback(stationId: String, track: Track?, event: WaveFeedback) async {}
+    func waveTracks(stationId: String, queue: [String], sessionId: String?) async throws -> WaveBatch {
+        WaveBatch(origin: WaveOrigin(sessionId: sessionId ?? UUID().uuidString, batchId: nil),
+                  tracks: Self.sampleTracks.shuffled())
+    }
+    func waveFeedback(_ report: WaveFeedbackReport) async throws {}
     func stream(for track: Track, quality: AudioQuality, codecs: [String]) async throws -> StreamSource {
         let n = (Int(track.id) ?? 0) % 16 + 1
         return StreamSource(url: URL(string: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-\(n).mp3")!,
@@ -102,8 +130,9 @@ struct MockMusicService: MusicService {
     func likedArtists() async throws -> [Artist] {
         (0..<6).map { Artist(id: "ar\($0)", name: "Исполнитель \($0 + 1)", coverURI: Self.cover("ar\($0)")) }
     }
-    func reportPlay(track: Track, playedSeconds: Double, fromCache: Bool) async {}
+    func reportPlay(_ report: PlayReport) async throws {}
     func setLiked(_ liked: Bool, track: Track) async throws {}
+    func setDisliked(_ disliked: Bool, track: Track) async throws {}
     func myPlaylists() async throws -> [Playlist] {
         (0..<5).map { Playlist(id: "1:\($0)", title: "Мой плейлист \($0 + 1)", coverURI: Self.cover("my\($0)"), trackCount: 10 + $0) }
     }

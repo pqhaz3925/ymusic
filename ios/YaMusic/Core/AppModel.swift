@@ -21,16 +21,29 @@ final class AppModel {
     let library: Library
     let player: Player
 
+    /// Every callback and in-flight request belongs to exactly one login, even after A → B → A.
+    @ObservationIgnored private var accountGeneration = 0
+
     /// Likes made while offline, flushed when the network is back. id -> desired state.
     @ObservationIgnored private var pendingLikes: [String: Bool] = [:]
+    @ObservationIgnored private var flushingLikes = false
+    /// Dislikes made while offline, flushed when the network is back. id -> desired state.
+    @ObservationIgnored private var pendingDislikes: [String: Bool] = [:]
+    @ObservationIgnored private var flushingDislikes = false
+    /// Listens made offline or during app exit, flushed to `/play-audio` when online.
+    @ObservationIgnored private var pendingPlays: [PlayReport] = []
+    @ObservationIgnored private var flushingPlays = false
     @ObservationIgnored private var networkWatch: Task<Void, Never>?
     private static let pendingKey = "ym.pending-likes"
+    private static let pendingDislikesKey = "ym.pending-dislikes"
+    private static let pendingPlaysKey = "ym.pending-plays"
+    private static let maxPendingPlays = 500
 
     init() {
         #if DEBUG
         // Dev sign-in without the OAuth sheet: `-ymToken <token>` as a launch argument
         // (launch arguments land in the UserDefaults argument domain).
-        if let t = UserDefaults.standard.string(forKey: "ymToken"), t.count >= 20 { TokenStore.save(t) }
+        let debugToken = UserDefaults.standard.string(forKey: "ymToken")
         PerfProbe.startIfRequested()
         #endif
         let token = TokenStore.load()
@@ -47,11 +60,24 @@ final class AppModel {
         self.store = store
         self.library = Library(service: service)
         self.player = Player(service: service, store: store, quality: quality, network: network, settings: settings)
-        pendingLikes = (UserDefaults.standard.dictionary(forKey: Self.pendingKey) as? [String: Bool]) ?? [:]
+        #if DEBUG
+        if let debugToken, debugToken.count >= 20, debugToken != token {
+            replaceAccount(token: debugToken)
+        }
+        #endif
+        if isSignedIn {
+            pendingLikes = (UserDefaults.standard.dictionary(forKey: Self.pendingKey) as? [String: Bool]) ?? [:]
+            pendingDislikes = (UserDefaults.standard.dictionary(forKey: Self.pendingDislikesKey) as? [String: Bool]) ?? [:]
+            if let data = UserDefaults.standard.data(forKey: Self.pendingPlaysKey),
+               let decoded = try? JSONDecoder().decode([PlayReport].self, from: data) {
+                pendingPlays = decoded
+            }
+        }
         if let ids = library.cached(.likedIds) { likedIds = Set(ids) }
         applyPendingLocally()
+        bindPlayer()
         watchNetwork()
-        Task { await refreshLikes() }
+        syncAccount()
         #if DEBUG
         PerfProbe.status = { [player, quality, network, store] in
             "playing=\(player.isPlaying ? 1 : 0) buf=\(player.buffering ? 1 : 0) t=\(Int(player.elapsed)) "
@@ -105,28 +131,68 @@ final class AppModel {
     /// Playback may only use what's on disk: no route, or the user asked for it.
     var isOffline: Bool { !network.isOnline || settings.offlineMode }
 
+    private func bindPlayer() {
+        let generation = accountGeneration
+        player.onReportPlay = { [weak self] report, persistFirst in
+            guard let self, generation == self.accountGeneration else { return }
+            self.reportPlay(report, persistFirst: persistFirst)
+        }
+        player.onLike = { [weak self] track in
+            guard let self, generation == self.accountGeneration, !self.isLiked(track) else { return }
+            self.toggleLike(track)
+        }
+        player.onDislike = { [weak self] track in
+            guard let self, generation == self.accountGeneration else { return }
+            self.dislike(track)
+        }
+    }
+
+    private func syncAccount(refresh: Bool = true) {
+        let generation = accountGeneration
+        Task {
+            guard generation == accountGeneration else { return }
+            if refresh { await refreshLikes() } else { await flushPendingLikes() }
+            guard generation == accountGeneration else { return }
+            await flushPendingDislikes()
+            guard generation == accountGeneration else { return }
+            await flushPendingPlays()
+        }
+    }
+
     func signIn(token: String) {
-        TokenStore.save(token)
-        isSignedIn = true
-        setService(Self.makeService(token: token))
-        Task { await refreshLikes() }
+        if isSignedIn, TokenStore.load() == token { return }
+        replaceAccount(token: token)
+        syncAccount()
     }
 
     func signOut() {
-        TokenStore.clear()
-        isSignedIn = false
+        replaceAccount(token: nil)
+    }
+
+    /// The persisted queue belongs to the current Keychain entry. Invalidate it before
+    /// replacing that entry, including direct token changes and a debug launch override.
+    private func replaceAccount(token: String?) {
+        accountGeneration += 1
+        player.resetForAccountChange()
+        flushingLikes = false
+        flushingDislikes = false
+        flushingPlays = false
         library.wipe()
         likedIds = []
         pendingLikes = [:]
+        pendingDislikes = [:]
+        pendingPlays = []
         UserDefaults.standard.removeObject(forKey: Self.pendingKey)
-        setService(MockMusicService())
-    }
+        UserDefaults.standard.removeObject(forKey: Self.pendingDislikesKey)
+        UserDefaults.standard.removeObject(forKey: Self.pendingPlaysKey)
 
-    private func setService(_ s: any MusicService) {
-        service = s
-        player.service = s
-        store.service = s
-        library.service = s
+        if let token { TokenStore.save(token) } else { TokenStore.clear() }
+        isSignedIn = token != nil
+        service = Self.makeService(token: token)
+        player.service = service
+        store.service = service
+        library.service = service
+        bindPlayer()
     }
 
     // MARK: Likes
@@ -143,38 +209,88 @@ final class AppModel {
             library.store(list, for: .liked)
         }
         if on, settings.autoDownloadLiked { store.download([track]) }
+        player.notifyLikeChanged(track, liked: on)
         let svc = service
+        let generation = accountGeneration
         Task {
+            guard generation == accountGeneration else { return }
             do {
                 try await svc.setLiked(on, track: track)
             } catch where error.isNetworkFailure {
+                guard generation == accountGeneration else { return }
                 pendingLikes[track.id] = on
                 savePending()
             } catch {}
         }
     }
 
+    /// Persist a track dislike to the user's account (queued offline if unreachable).
+    func dislike(_ track: Track) {
+        guard isSignedIn else { return }
+        if likedIds.remove(track.id) != nil {
+            if var list = library.cached(.liked) {
+                list.removeAll { $0.id == track.id }
+                library.store(list, for: .liked)
+            }
+            if pendingLikes.removeValue(forKey: track.id) != nil { savePending() }
+        }
+        let svc = service
+        let generation = accountGeneration
+        Task {
+            guard generation == accountGeneration else { return }
+            do {
+                try await svc.setDisliked(true, track: track)
+            } catch where error.isNetworkFailure {
+                guard generation == accountGeneration else { return }
+                pendingDislikes[track.id] = true
+                savePendingDislikes()
+            } catch {
+                #if DEBUG
+                print("setDisliked(\(track.id)) failed: \(error)")
+                #endif
+            }
+        }
+    }
+
+    /// One queue for checkpoints and final reports. Always merge before scheduling the
+    /// sender so an older checkpoint cannot be sent after a newer final for the same play.
+    func reportPlay(_ report: PlayReport, persistFirst _: Bool) {
+        guard isSignedIn else { return }
+        upsertPendingPlay(report)
+        guard network.isOnline else { return }
+        let generation = accountGeneration
+        Task {
+            guard generation == accountGeneration else { return }
+            await flushPendingPlays()
+        }
+    }
+
     /// Pull liked ids (cheap) and replay likes that were made offline.
     func refreshLikes() async {
+        let generation = accountGeneration
         await flushPendingLikes()
-        if let ids = try? await library.load(.likedIds) {
+        guard generation == accountGeneration else { return }
+        if let ids = try? await library.load(.likedIds), generation == accountGeneration {
             likedIds = Set(ids)
             applyPendingLocally()
         }
     }
 
     private func flushPendingLikes() async {
-        guard !pendingLikes.isEmpty, network.isOnline else { return }
+        guard !flushingLikes, !pendingLikes.isEmpty, network.isOnline, isSignedIn else { return }
+        let generation = accountGeneration
+        flushingLikes = true
+        defer { if generation == accountGeneration { flushingLikes = false } }
         let svc = service
         for (id, on) in pendingLikes {
             do {
                 try await svc.setLiked(on, track: Track(id: id, title: ""))
-                pendingLikes[id] = nil
             } catch where error.isNetworkFailure {
+                guard generation == accountGeneration else { return }
                 break
-            } catch {
-                pendingLikes[id] = nil
-            }
+            } catch {} // Reject permanent errors.
+            guard generation == accountGeneration else { return }
+            if pendingLikes[id] == on { pendingLikes[id] = nil }
         }
         savePending()
     }
@@ -189,9 +305,84 @@ final class AppModel {
         UserDefaults.standard.set(pendingLikes, forKey: Self.pendingKey)
     }
 
+    private func flushPendingDislikes() async {
+        guard !flushingDislikes, !pendingDislikes.isEmpty, network.isOnline, isSignedIn else { return }
+        let generation = accountGeneration
+        flushingDislikes = true
+        defer { if generation == accountGeneration { flushingDislikes = false } }
+        let svc = service
+        for (id, on) in pendingDislikes {
+            do {
+                try await svc.setDisliked(on, track: Track(id: id, title: ""))
+            } catch where error.isNetworkFailure {
+                guard generation == accountGeneration else { return }
+                break
+            } catch {} // Reject permanent errors.
+            guard generation == accountGeneration else { return }
+            if pendingDislikes[id] == on { pendingDislikes[id] = nil }
+        }
+        savePendingDislikes()
+    }
+
+    private func savePendingDislikes() {
+        UserDefaults.standard.set(pendingDislikes, forKey: Self.pendingDislikesKey)
+    }
+
+    private func upsertPendingPlay(_ report: PlayReport) {
+        if let idx = pendingPlays.firstIndex(where: { $0.playId == report.playId }) {
+            guard pendingPlays[idx].playedSeconds < report.playedSeconds else { return }
+            pendingPlays[idx] = report
+        } else {
+            pendingPlays.append(report)
+            if pendingPlays.count > Self.maxPendingPlays {
+                pendingPlays.removeFirst(pendingPlays.count - Self.maxPendingPlays)
+            }
+        }
+        savePendingPlays()
+    }
+
+    private func removePendingPlay(playId: String, playedSeconds: Double) {
+        let before = pendingPlays.count
+        pendingPlays.removeAll { $0.playId == playId && $0.playedSeconds <= playedSeconds }
+        if pendingPlays.count != before { savePendingPlays() }
+    }
+
+    private func flushPendingPlays() async {
+        guard !flushingPlays, !pendingPlays.isEmpty, network.isOnline, isSignedIn else { return }
+        let generation = accountGeneration
+        flushingPlays = true
+        defer { if generation == accountGeneration { flushingPlays = false } }
+        let svc = service
+        while network.isOnline, let report = pendingPlays.first {
+            let path = network.generation
+            do {
+                try await svc.reportPlay(report)
+            } catch where error.isNetworkFailure {
+                guard generation == accountGeneration else { return }
+                // A concurrent flush trigger was skipped while we were awaiting this request.
+                if path != network.generation || pendingPlays.first != report { continue }
+                break
+            } catch {
+                #if DEBUG
+                print("flushPendingPlays(\(report.trackId)) dropped: \(error)")
+                #endif
+            }
+            guard generation == accountGeneration else { return }
+            removePendingPlay(playId: report.playId, playedSeconds: report.playedSeconds)
+        }
+    }
+
+    private func savePendingPlays() {
+        if pendingPlays.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.pendingPlaysKey)
+        } else if let data = try? JSONEncoder().encode(pendingPlays) {
+            UserDefaults.standard.set(data, forKey: Self.pendingPlaysKey)
+        }
+    }
+
     // MARK: Network
 
-    /// React to link changes: let the quality controller re-evaluate, flush offline likes.
+    /// React to link changes: drop stale HTTP connections, let quality re-evaluate, flush offline likes.
     private func watchNetwork() {
         networkWatch = Task { [weak self] in
             var last = -1
@@ -200,8 +391,10 @@ final class AppModel {
                 let gen = self.network.generation
                 if gen != last {
                     last = gen
+                    if gen > 0 { self.service.resetConnections() }
                     self.quality.linkChanged()
-                    if self.network.isOnline { await self.flushPendingLikes() }
+                    // Don't await network I/O here: keep watching so a path change mid-flush isn't missed.
+                    if self.network.isOnline { self.syncAccount(refresh: false) }
                 }
                 await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                     withObservationTracking { _ = self.network.generation } onChange: { c.resume() }

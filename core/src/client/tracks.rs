@@ -192,13 +192,13 @@ impl Client {
         let non_empty = |v: Option<&str>| v.filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(utc_now_iso);
         let mut form: Vec<(&str, String)> = vec![
             ("track-id", track_id.to_owned()),
-            ("from-cache", if from_cache { "True" } else { "False" }.to_owned()),
+            ("from-cache", if from_cache { "true" } else { "false" }.to_owned()),
             ("from", from.to_owned()),
             ("play-id", play_id.unwrap_or("").to_owned()),
             ("timestamp", non_empty(timestamp)),
             ("track-length-seconds", track_length_seconds.to_string()),
-            ("total-played-seconds", total_played_seconds.to_string()),
-            ("end-position-seconds", end_position_seconds.to_string()),
+            ("total-played-seconds", format!("{:.1}", total_played_seconds.max(0.0))),
+            ("end-position-seconds", format!("{:.1}", end_position_seconds.max(0.0))),
             ("album-id", album_id.to_owned()),
             ("client-now", non_empty(client_now)),
         ];
@@ -256,6 +256,9 @@ impl Client {
         for transport in ["raw", "encraw"] {
             let info = match self.tracks_file_info(track_id, prefer.as_str(), codecs, transport).await {
                 Ok(f) => f.and_then(|f| f.download_info),
+                // Do not cascade into encraw + legacy download-info on a dead/timed-out link:
+                // that multiplies one outage into minutes of blocking retries.
+                Err(e @ (Error::Network(_) | Error::TimedOut)) => return Err(e),
                 Err(e) => {
                     last_err = Some(e);
                     None

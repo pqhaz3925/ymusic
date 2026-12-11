@@ -17,6 +17,7 @@ struct SettingsScreen: View {
                 Picker("Качество", selection: Binding(get: { settings.streamQualityWiFi }, set: {
                     settings.streamQualityWiFi = $0
                     settings.streamQualityCellular = $0
+                    app.quality.reset()
                 })) {
                     ForEach(AudioQuality.allCases) { q in
                         Text(q.title).tag(q)
@@ -29,6 +30,7 @@ struct SettingsScreen: View {
                     Text("Адаптивное качество")
                     Text("Временно понижать качество, если сеть не успевает")
                 }
+                .onChange(of: settings.adaptiveQuality) { app.quality.reset() }
             }
 
             Section("Моя волна") {

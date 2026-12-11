@@ -3,7 +3,6 @@
 //! The Swift side maps the `Ffi*` records into its own models (see `MusicService.swift`).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use crate::models::rotor::Sequence;
 use crate::models::search::SearchResult;
@@ -71,6 +70,15 @@ pub struct FfiTrack {
     pub cover_uri: Option<String>,
     pub duration_ms: i64,
     pub explicit: bool,
+}
+
+/// A track occurrence belongs to the radio session and batch that produced it.
+/// Ownership stays with the caller, including after switching or restarting a station.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiWaveBatch {
+    pub session_id: String,
+    pub batch_id: Option<String>,
+    pub tracks: Vec<FfiTrack>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -298,12 +306,6 @@ fn push_shelf(out: &mut Vec<FfiShelf>, id: String, title: String, items: Vec<Ffi
 // Client object
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
-struct Session {
-    id: String,
-    batch: Option<String>,
-}
-
 fn msg(s: impl Into<String>) -> FfiError {
     FfiError::Message { msg: s.into() }
 }
@@ -340,8 +342,6 @@ fn results_of<T: DeserializeOwned>(r: &Option<SearchResult>) -> Vec<T> {
 pub struct YmClient {
     inner: Client,
     init: OnceCell<()>,
-    /// station id -> rotor radio session
-    sessions: Mutex<HashMap<String, Session>>,
 }
 
 impl YmClient {
@@ -459,8 +459,12 @@ impl YmClient {
         Ok(std::sync::Arc::new(Self {
             inner: Client::new(token)?,
             init: OnceCell::new(),
-            sessions: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// Drop pooled HTTP connections after a network switch or wake from sleep.
+    pub fn reset_connections(&self) {
+        self.inner.reset_connections();
     }
 
     pub async fn home(&self) -> Result<FfiHome, FfiError> {
@@ -592,21 +596,27 @@ impl YmClient {
         })
     }
 
-    /// Next batch for a station. Creates (and caches) a rotor session on first use.
-    pub async fn wave_tracks(&self, station_id: String, queue: Vec<String>) -> Result<Vec<FfiTrack>, FfiError> {
-        let existing = self.sessions.lock().unwrap().get(&station_id).cloned();
-        if let Some(s) = existing {
-            if let Ok(Some(r)) = self.inner.rotor_session_tracks(&s.id, Some(queue.as_slice()), None).await {
-                let tracks = seq_tracks(r.sequence.as_deref());
-                if !tracks.is_empty() {
-                    if let Some(sess) = self.sessions.lock().unwrap().get_mut(&station_id) {
-                        sess.batch = r.batch_id.or(sess.batch.take());
+    /// Pass the previous session id to refill. A new play always starts with None.
+    /// No station-wide mutable state: a late response can never replace a newer session.
+    pub async fn wave_tracks(
+        &self,
+        station_id: String,
+        queue: Vec<String>,
+        session_id: Option<String>,
+    ) -> Result<FfiWaveBatch, FfiError> {
+        if let Some(sid) = session_id {
+            match self.inner.rotor_session_tracks(&sid, Some(queue.as_slice()), None).await {
+                Ok(Some(r)) => {
+                    let tracks = seq_tracks(r.sequence.as_deref());
+                    if !tracks.is_empty() {
+                        return Ok(FfiWaveBatch { session_id: sid, batch_id: r.batch_id, tracks });
                     }
-                    return Ok(tracks);
                 }
+                // Retry a transient failure on the same session rather than starting another.
+                Err(e @ (crate::Error::Network(_) | crate::Error::TimedOut)) => return Err(e.into()),
+                _ => {}
             }
             // Session expired or exhausted: start a fresh one below.
-            self.sessions.lock().unwrap().remove(&station_id);
         }
 
         let params = SessionParams {
@@ -624,37 +634,33 @@ impl YmClient {
         let sid = r.radio_session_id.clone().ok_or_else(|| msg("rotor session without id"))?;
         let mut batch = r.batch_id.clone();
         let mut tracks = seq_tracks(r.sequence.as_deref());
+        let from = format!("radio-mobile-{}", station_id.replace([':', ','], "-"));
         // Announce the radio start once per session (the app's `radioStarted` event is a no-op).
-        let _ = self.inner.rotor_session_feedback_radio_started(&sid, batch.as_deref(), None, None).await;
+        let _ = self.inner.rotor_session_feedback_radio_started(&sid, batch.as_deref(), Some(&from), None).await;
         if tracks.is_empty() {
             if let Some(t) = self.inner.rotor_session_tracks(&sid, Some(queue.as_slice()), None).await? {
                 tracks = seq_tracks(t.sequence.as_deref());
                 batch = t.batch_id.or(batch);
             }
         }
-        self.sessions.lock().unwrap().insert(station_id, Session { id: sid, batch });
-        Ok(tracks)
+        Ok(FfiWaveBatch { session_id: sid, batch_id: batch, tracks })
     }
 
-    /// `kind`: radioStarted | trackStarted | trackFinished | skip | like | dislike.
+    /// The caller retains the original event time, session and batch across offline retries.
     pub async fn wave_feedback(
         &self,
-        station_id: String,
-        track_id: Option<String>,
+        session_id: String,
+        batch_id: Option<String>,
+        track_id: String,
         kind: String,
         played_seconds: f64,
+        timestamp: String,
     ) -> Result<(), FfiError> {
-        let Some(s) = self.sessions.lock().unwrap().get(&station_id).cloned() else { return Ok(()) };
-        let fb = match (kind.as_str(), track_id) {
-            ("trackStarted", Some(track_id)) => WaveFeedback::TrackStarted { track_id },
-            ("trackFinished", Some(track_id)) => WaveFeedback::TrackFinished { track_id, played_seconds },
-            ("skip", Some(track_id)) => WaveFeedback::Skip { track_id, played_seconds },
-            ("like", Some(track_id)) => WaveFeedback::Like { track_id },
-            ("dislike", Some(track_id)) => WaveFeedback::Dislike { track_id },
-            // radioStarted is sent when the session is created; anything else is ignored.
-            _ => return Ok(()),
-        };
-        self.inner.rotor_session_feedback(&s.id, &fb, s.batch.as_deref(), None).await?;
+        let fb = wave_event(&kind, track_id, played_seconds, timestamp)?;
+        let ok = self.inner.rotor_session_feedback_event(&session_id, &fb, batch_id.as_deref(), None).await?;
+        if !ok {
+            return Err(msg("wave feedback was not accepted"));
+        }
         Ok(())
     }
 
@@ -684,31 +690,46 @@ impl YmClient {
     }
 
     /// Report a listen to the service (`/play-audio`) so history and recommendations follow.
+    #[allow(clippy::too_many_arguments)]
     pub async fn report_play(
         &self,
         track_id: String,
         album_id: Option<String>,
         duration_seconds: f64,
         played_seconds: f64,
+        end_position_seconds: f64,
         from_cache: bool,
+        play_id: String,
+        timestamp: Option<String>,
+        from: String,
     ) -> Result<(), FfiError> {
         self.ensure_init().await?;
-        self.inner
+        let pid = if play_id.is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            play_id
+        };
+        let from = if from.is_empty() { "mobile-own-ymusic" } else { from.as_str() };
+        let ok = self
+            .inner
             .play_audio(
                 &track_id,
-                "mobile-own-ymusic",
+                from,
                 album_id.as_deref().unwrap_or(""),
                 None,
                 from_cache,
+                Some(&pid),
                 None,
-                None,
-                None,
-                duration_seconds.max(0.0) as i64,
+                timestamp.as_deref(),
+                duration_seconds.max(0.0).round() as i64,
                 played_seconds.max(0.0),
-                played_seconds.max(0.0),
+                end_position_seconds.max(0.0),
                 None,
             )
             .await?;
+        if !ok {
+            return Err(msg("play-audio was not accepted"));
+        }
         Ok(())
     }
 
@@ -738,6 +759,17 @@ impl YmClient {
             self.inner.users_likes_tracks_add(&ids, None).await?;
         } else {
             self.inner.users_likes_tracks_remove(&ids, None).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_disliked(&self, track_id: String, disliked: bool) -> Result<(), FfiError> {
+        self.ensure_init().await?;
+        let ids = [track_id];
+        if disliked {
+            self.inner.users_dislikes_tracks_add(&ids, None).await?;
+        } else {
+            self.inner.users_dislikes_tracks_remove(&ids, None).await?;
         }
         Ok(())
     }
@@ -806,5 +838,38 @@ impl YmClient {
             }
             other => Err(msg(format!("unknown destination kind {other}"))),
         }
+    }
+}
+
+fn wave_event(
+    kind: &str,
+    track_id: String,
+    played_seconds: f64,
+    timestamp: String,
+) -> Result<crate::models::rotor::SessionEvent, FfiError> {
+    let feedback = match kind {
+        "trackStarted" => WaveFeedback::TrackStarted { track_id },
+        "trackFinished" => WaveFeedback::TrackFinished { track_id, played_seconds },
+        "skip" => WaveFeedback::Skip { track_id, played_seconds },
+        "like" => WaveFeedback::Like { track_id },
+        "unlike" => WaveFeedback::Unlike { track_id },
+        "dislike" => WaveFeedback::Dislike { track_id, played_seconds },
+        _ => return Err(msg("unknown wave feedback kind")),
+    };
+    Ok(feedback.to_event(Some(Value::String(timestamp))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_skip_keeps_original_time_and_duration() {
+        let ts = "2026-12-10T12:00:00.001Z";
+        let ev = wave_event("skip", "t1".into(), 12.35, ts.into()).unwrap();
+        assert_eq!(ev.timestamp, Some(Value::String(ts.into())));
+        assert_eq!(ev.track_id.as_deref(), Some("t1"));
+        assert_eq!(ev.r#type.as_deref(), Some("skip"));
+        assert_eq!(ev.total_played_seconds, Some(12.4));
     }
 }

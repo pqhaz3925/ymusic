@@ -138,7 +138,23 @@ nonisolated enum WaveFeedback: Sendable {
     case trackFinished(playedSeconds: Double)
     case skip(playedSeconds: Double)
     case like
-    case dislike
+    case unlike
+    case dislike(playedSeconds: Double)
+}
+
+/// One listen to report to `/play-audio`. Persisted on disk if the network is down.
+nonisolated struct PlayReport: Codable, Sendable, Equatable {
+    var playId: String
+    var trackId: String
+    var albumId: String?
+    var durationSeconds: Double
+    var playedSeconds: Double
+    var endPositionSeconds: Double
+    var fromCache: Bool
+    /// ISO 8601 UTC timestamp of when the listen occurred.
+    var timestamp: String
+    /// Playback context (e.g. `radio-mobile-user-onyourwave` or `mobile-own-ymusic`).
+    var from: String
 }
 
 /// Stream / download quality, lowest to highest. Raw values are what the core takes.

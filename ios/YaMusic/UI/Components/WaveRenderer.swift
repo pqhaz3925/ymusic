@@ -58,11 +58,11 @@ final class WaveMetal {
 /// (WaveDynamics.swift); this view only decides when a frame is worth drawing.
 ///
 /// Cost model, and why it is built this way:
-/// - On the phone the drawable is half a pixel per point (about 200×390 px for the home hero),
-///   i.e. ~75 k fragments a frame instead of ~2.5 M at native resolution; Core Animation
-///   upscales it. A Mac has the GPU to spare and gets one pixel per point.
-/// - Frames come from a `CADisplayLink`: 30 Hz while music plays and 15 Hz when idle on the
-///   phone, 60 / 30 Hz on a Mac (half that in eco mode / Low Power Mode / when the device is warm).
+/// - The drawable is one pixel per point (capped at 512 px wide on the phone, 1600 px on a Mac)
+///   instead of native 3× Retina, keeping fragment cost low while keeping sheet edges crisp;
+///   Core Animation upscales it.
+/// - Frames come from a `CADisplayLink`: 60 Hz while music plays (20 Hz idle on phone, 30 Hz on
+///   Mac; half that in eco mode / Low Power Mode / when the device is warm).
 /// - The link only exists while the view is visible, the app is active and motion is allowed.
 ///   Otherwise a single still frame is drawn and nothing runs at all. When playback stops the
 ///   picture is given a moment to come to rest first, so it never freezes mid-beat.
@@ -187,7 +187,7 @@ final class WaveLayerView: WavePlatformView {
         guard let l = metalLayer, bounds.width > 1, bounds.height > 1 else { return }
         // Clamped so tiny and huge views both stay sane.
         #if canImport(UIKit)
-        let w = min(max(bounds.width * 0.5, 64), 256)
+        let w = min(max(bounds.width, 64), 512)
         #else
         let w = min(max(bounds.width, 64), 1600)
         #endif
@@ -223,7 +223,7 @@ final class WaveLayerView: WavePlatformView {
     private var targetFPS: Float {
         guard mayAnimate, config.motion != .still else { return 0 }
         #if canImport(UIKit)
-        let fps: Float = config.isPlaying ? 30 : 15
+        let fps: Float = config.isPlaying ? 60 : 20
         #else
         let fps: Float = config.isPlaying ? 60 : 30
         #endif
@@ -287,11 +287,12 @@ final class WaveLayerView: WavePlatformView {
         let animating = targetFPS > 0
         guard animating || settling else { refresh(); return }
         let now = link.targetTimestamp
-        let dt = lastTimestamp > 0 ? now - lastTimestamp : 1.0 / 30
+        let dt = lastTimestamp > 0 ? now - lastTimestamp : 1.0 / 60
         lastTimestamp = now
         let playing = animating && config.isPlaying
-        // This frame is on screen a little after its target time: show what will be sounding then.
-        let lead = min(max(now - CACurrentMediaTime(), 0), 0.05) + 0.012
+        // This frame is presented at `now`: sample the exact media time sounding then
+        // (Bluetooth/AirPods trim is handled inside `PlayheadClock`).
+        let lead = min(max(now - CACurrentMediaTime(), 0), 0.05)
         smoother.step(dt: dt,
                       frame: playing ? (spectrum?.snapshot(lead: lead) ?? .zero) : .zero,
                       isPlaying: playing,
@@ -328,9 +329,9 @@ final class WaveLayerView: WavePlatformView {
         let size = l.drawableSize
         let sx = Float(size.width / max(bounds.width, 1)), sy = Float(size.height / max(bounds.height, 1))
         var u = smoother.uniforms
-        u.size = SIMD2(Float(size.width), Float(size.height))
-        u.touch = SIMD2(Float(smoother.touchPoint.x) * sx, Float(smoother.touchPoint.y) * sy)
-        u.dim = config.dim
+        u.view = SIMD4(Float(size.width), Float(size.height),
+                       Float(smoother.touchPoint.x) * sx, Float(smoother.touchPoint.y) * sy)
+        u.misc.x = config.dim
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture

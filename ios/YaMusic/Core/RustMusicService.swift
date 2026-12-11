@@ -15,22 +15,27 @@ nonisolated final class RustMusicService: MusicService {
         Self.map(try await client.home())
     }
 
-    func waveTracks(stationId: String, queue: [String]) async throws -> [Track] {
-        try await client.waveTracks(stationId: stationId, queue: queue).map(Self.map)
+    func waveTracks(stationId: String, queue: [String], sessionId: String?) async throws -> WaveBatch {
+        let batch = try await client.waveTracks(stationId: stationId, queue: queue, sessionId: sessionId)
+        return WaveBatch(origin: WaveOrigin(sessionId: batch.sessionId, batchId: batch.batchId),
+                         tracks: batch.tracks.map(Self.map))
     }
 
-    func waveFeedback(stationId: String, track: Track?, event: WaveFeedback) async {
+    func waveFeedback(_ report: WaveFeedbackReport) async throws {
         let kind: String
         var played = 0.0
-        switch event {
-        case .radioStarted: kind = "radioStarted"
+        switch report.event {
+        case .radioStarted: return  // Sent by the core when it opens the session.
         case .trackStarted: kind = "trackStarted"
         case .trackFinished(let s): kind = "trackFinished"; played = s
         case .skip(let s): kind = "skip"; played = s
         case .like: kind = "like"
-        case .dislike: kind = "dislike"
+        case .unlike: kind = "unlike"
+        case .dislike(let s): kind = "dislike"; played = s
         }
-        try? await client.waveFeedback(stationId: stationId, trackId: track?.id, kind: kind, playedSeconds: played)
+        try await client.waveFeedback(sessionId: report.origin.sessionId, batchId: report.origin.batchId,
+                                      trackId: report.trackId, kind: kind, playedSeconds: played,
+                                      timestamp: report.timestamp)
     }
 
     func stream(for track: Track, quality: AudioQuality, codecs: [String]) async throws -> StreamSource {
@@ -40,10 +45,19 @@ nonisolated final class RustMusicService: MusicService {
                             quality: AudioQuality(rawValue: s.quality) ?? quality)
     }
 
-    func reportPlay(track: Track, playedSeconds: Double, fromCache: Bool) async {
-        try? await client.reportPlay(trackId: track.id, albumId: track.albumId,
-                                     durationSeconds: Double(track.durationMs) / 1000,
-                                     playedSeconds: playedSeconds, fromCache: fromCache)
+    func reportPlay(_ report: PlayReport) async throws {
+        try await client.reportPlay(trackId: report.trackId, albumId: report.albumId,
+                                    durationSeconds: report.durationSeconds,
+                                    playedSeconds: report.playedSeconds,
+                                    endPositionSeconds: report.endPositionSeconds,
+                                    fromCache: report.fromCache,
+                                    playId: report.playId,
+                                    timestamp: report.timestamp,
+                                    from: report.from)
+    }
+
+    func resetConnections() {
+        client.resetConnections()
     }
 
     func likedIds() async throws -> [String] { try await client.likedIds() }
@@ -67,6 +81,10 @@ nonisolated final class RustMusicService: MusicService {
 
     func setLiked(_ liked: Bool, track: Track) async throws {
         try await client.setLiked(trackId: track.id, liked: liked)
+    }
+
+    func setDisliked(_ disliked: Bool, track: Track) async throws {
+        try await client.setDisliked(trackId: track.id, disliked: disliked)
     }
 
     func myPlaylists() async throws -> [Playlist] {

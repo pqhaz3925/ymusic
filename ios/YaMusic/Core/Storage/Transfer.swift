@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Where the bytes of a stream currently are.
 nonisolated struct RemoteStream: Sendable {
@@ -136,6 +137,9 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
 
     private static let maxWorkers = 2
     private static let chunk: Int64 = 256 << 10
+    /// Seconds an urgent (player) worker may sit silent before we abort the half-open socket
+    /// and resume with `Range` on a fresh connection.
+    private static let urgentIdleTimeout: TimeInterval = 6
 
     let engine: FetchEngine
     private var queue: DispatchQueue { engine.queue }
@@ -157,8 +161,10 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
     /// The location given up on after repeated failures; used again if no new one can be had.
     private var previous: RemoteStream?
     private var resolving = false
+    private var resolveToken = 0
     private var fill = Fill.onDemand
     private var workers: [Worker] = []
+    private var stallTimer: DispatchSourceTimer?
     private var readers: [Reader] = []
     private var infoWaiters: [(Result<Info, any Error>) -> Void] = []
     /// Something of this file reached a consumer, so it can't be silently swapped for another.
@@ -171,6 +177,8 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
     private var lastProgress: TimeInterval = 0
     private var reportQueued = false
     private var lastSaved: TimeInterval = 0
+    /// Last `FetchEngine.now` (ms) when bytes arrived, or `Int64.max` once complete.
+    private let lastDataAtMs = Atomic<Int64>(0)
 
     /// - Parameters:
     ///   - name: file name without extension, unique per track and quality.
@@ -240,21 +248,34 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
         queue.async { self.destination = directory }
     }
 
+    /// True when bytes arrived recently (or the file is complete): lets the player's
+    /// watchdog distinguish a slow-but-moving mobile link from a dead stall.
+    var isReceivingRecently: Bool {
+        let last = lastDataAtMs.load(ordering: .relaxed)
+        if last == .max { return true }
+        guard last > 0 else { return false }
+        return Int64(FetchEngine.now * 1000) - last < 6_000
+    }
+
     /// The network path changed: retry now instead of waiting out the backoff, and restart
     /// requests that went quiet (their connection likely belonged to the old path).
     func networkChanged() {
-        queue.async {
-            guard case .running = self.phase else { return }
+        queue.async { [weak self] in
+            guard let self, case .running = self.phase else { return }
             self.retryPending = false
             self.retryToken += 1
-            // Don't wait for a resolve that may be hanging on the old path.
+            // Don't stay stuck waiting for a resolve hanging on the old network path.
+            if self.resolving {
+                self.resolveToken += 1
+                self.resolving = false
+            }
             if self.remote == nil { self.remote = self.previous }
             let changed = FetchEngine.now
             self.restartQuietWorkers(olderThan: changed)
             // A request that got its last bytes just before the switch only shows as
             // quiet a moment later; without this it would sit out the full idle timeout.
-            self.queue.asyncAfter(deadline: .now() + 1.5) {
-                self.restartQuietWorkers(olderThan: changed)
+            self.queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.restartQuietWorkers(olderThan: changed)
             }
         }
     }
@@ -380,6 +401,10 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
 
     private func teardown(_ error: any Error) {
         retryToken += 1
+        resolveToken += 1
+        resolving = false
+        stallTimer?.cancel()
+        stallTimer = nil
         for w in workers { retire(w) }
         if fd >= 0 {
             Darwin.close(fd)
@@ -413,6 +438,9 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
         }
         try? fm.removeItem(at: mapURL)
         phase = .complete
+        lastDataAtMs.store(.max, ordering: .relaxed)
+        stallTimer?.cancel()
+        stallTimer = nil
         onEvent(self, .completed(file: file, directory: directory, total: total))
         answerInfo()
         pump()
@@ -520,6 +548,7 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let id = engine.start(request, urgent: !readers.isEmpty || !infoWaiters.isEmpty, for: self)
         workers.append(Worker(id: id, start: offset, stop: stop, cipher: cipher))
+        updateStallTimer()
     }
 
     /// Stop a fetch and forget it. `natural`: it has received everything it asked for.
@@ -528,6 +557,37 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
         workers.remove(at: i)
         engine.drop(worker.id, abort: !natural)
         if worker.receiving { engine.receivingEnded() }
+        updateStallTimer()
+    }
+
+    /// Watchdog for half-open sockets on cellular where no path-change event fires.
+    /// Runs only while a fetch is actually in flight.
+    private func updateStallTimer() {
+        if case .running = phase, !workers.isEmpty {
+            guard stallTimer == nil else { return }
+            let t = DispatchSource.makeTimerSource(queue: queue)
+            t.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(250))
+            t.setEventHandler { [weak self] in self?.checkStalledWorkers() }
+            t.resume()
+            stallTimer = t
+        } else {
+            stallTimer?.cancel()
+            stallTimer = nil
+        }
+    }
+
+    private func checkStalledWorkers() {
+        guard case .running = phase, !readers.isEmpty || !infoWaiters.isEmpty else { return }
+        let now = FetchEngine.now
+        let stale = workers.filter { now - $0.lastActivity >= Self.urgentIdleTimeout }
+        guard !stale.isEmpty else { return }
+        var emptyFail = false
+        for w in stale {
+            if w.received == 0 { emptyFail = true }
+            retire(w)
+        }
+        if emptyFail { transientFailure() }
+        reschedule()
     }
 
     // MARK: Failures
@@ -535,15 +595,18 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
     private func resolve() {
         guard !resolving else { return }
         resolving = true
+        resolveToken += 1
+        let token = resolveToken
         let resolver = self.resolver
         Task { [weak self] in
             let outcome = await resolver()
             guard let self else { return }
-            self.queue.async { self.resolved(outcome) }
+            self.queue.async { self.resolved(outcome, token: token) }
         }
     }
 
-    private func resolved(_ outcome: ResolveOutcome) {
+    private func resolved(_ outcome: ResolveOutcome, token: Int) {
+        guard token == resolveToken else { return }
         resolving = false
         guard case .running = phase else { return }
         switch outcome {
@@ -682,6 +745,7 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
         guard case .running = phase, let w = workers.first(where: { $0.id == id }), let total else { return }
         let now = FetchEngine.now
         w.lastActivity = now
+        lastDataAtMs.store(Int64(now * 1000), ordering: .relaxed)
         engine.received(data.count)
         var bytes = w.cipher?.process(data) ?? data
         if w.skip > 0 {

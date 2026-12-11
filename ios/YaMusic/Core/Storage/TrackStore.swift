@@ -132,6 +132,7 @@ final class TrackStore {
     }
 
     private struct Prefetch {
+        let track: Track
         let trackId: String
         let quality: AudioQuality
         var key: String?
@@ -142,6 +143,11 @@ final class TrackStore {
     private struct OpenRequest: Hashable {
         let trackId: String
         let quality: AudioQuality
+    }
+
+    private struct OpeningEntry {
+        let id: UUID
+        let task: Task<String, any Error>
     }
 
     private static let prefetchHeadBytes: Int64 = 512 << 10
@@ -158,7 +164,7 @@ final class TrackStore {
     @ObservationIgnored private var live: [String: Live] = [:]
     /// Just-resolved locations waiting for their transfer to be created.
     @ObservationIgnored private var fresh: [String: RemoteStream] = [:]
-    @ObservationIgnored private var opening: [OpenRequest: Task<String, any Error>] = [:]
+    @ObservationIgnored private var opening: [OpenRequest: OpeningEntry] = [:]
     @ObservationIgnored private var jobs: [String: Job] = [:]
     @ObservationIgnored private var prefetching: Prefetch?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -258,7 +264,7 @@ final class TrackStore {
     func prefetch(_ track: Track, quality: AudioQuality) {
         if let p = prefetching, p.trackId == track.id, p.quality == quality { return }
         cancelPrefetch()
-        var slot = Prefetch(trackId: track.id, quality: quality)
+        var slot = Prefetch(track: track, trackId: track.id, quality: quality)
         if let e = bestLocal(track.id, atLeast: quality) {
             // Already here in full; just make sure it still is when its turn comes.
             slot.key = e.key
@@ -267,27 +273,16 @@ final class TrackStore {
             return
         }
         guard network.isOnline, !settings.offlineMode else { return }
-        slot.task = Task { [weak self] in
-            var delay = 1.0
-            while !Task.isCancelled {
-                do {
-                    guard let self, self.isPrefetching(track.id, quality) else { return }
-                    let key = try await self.open(track, quality)
-                    guard !Task.isCancelled, self.isPrefetching(track.id, quality) else { return }
-                    self.prefetching?.key = key
-                    self.syncPrefetch()
-                    return
-                } catch where error.isNetworkFailure {
-                    // The link hiccuped; the track is still next, so try again shortly.
-                } catch {
-                    if let self, self.isPrefetching(track.id, quality) { self.prefetching = nil }
-                    return
-                }
-                try? await Task.sleep(for: .seconds(delay))
-                delay = min(delay * 2, 8)
-            }
-        }
         prefetching = slot
+        syncPrefetch()
+    }
+
+    /// True when the active stream for `trackId` recently received bytes or finished on disk.
+    func isReceivingData(_ trackId: String) -> Bool {
+        for (key, l) in live where Self.trackId(of: key) == trackId {
+            if l.transfer?.isReceivingRecently == true { return true }
+        }
+        return hasLocalCopy(trackId)
     }
 
     private func isPrefetching(_ trackId: String, _ quality: AudioQuality) -> Bool {
@@ -418,14 +413,18 @@ final class TrackStore {
             return e.key
         }
         let request = OpenRequest(trackId: track.id, quality: quality)
-        if let running = opening[request] { return try await running.value }
+        if let running = opening[request] { return try await running.task.value }
+        let id = UUID()
         let service = self.service
         let task = Task { () throws -> String in
-            defer { self.opening[request] = nil }
+            defer {
+                if self.opening[request]?.id == id { self.opening[request] = nil }
+            }
             let stream = try await service.stream(for: track, quality: quality)
+            try Task.checkCancellation()
             return try self.adopt(stream, for: track, asked: quality)
         }
-        opening[request] = task
+        opening[request] = OpeningEntry(id: id, task: task)
         return try await task.value
     }
 
@@ -516,6 +515,7 @@ final class TrackStore {
             let stale = directories.cache.appendingPathComponent(e.file)
             engine.queue.async { try? FileManager.default.removeItem(at: stale) }
         }
+        syncPrefetch()
         evictIfNeeded()
     }
 
@@ -547,6 +547,9 @@ final class TrackStore {
             entries[key] = e
             if total > 0, let id = jobs.first(where: { $0.value.key == key })?.key {
                 states[id] = .downloading(min(1, Double(have) / Double(total)))
+            }
+            if prefetching != nil, prefetching?.lease == nil, (live[key]?.uses[.player] ?? 0) > 0 {
+                syncPrefetch()
             }
             if cacheBytes > settings.cacheLimitBytes { evictIfNeeded() }
 
@@ -633,9 +636,57 @@ final class TrackStore {
         drop(p.lease)
     }
 
+    /// Delay prefetching the next track while the current player track still needs the link,
+    /// so prefetch never starves the track that is sounding right now.
+    private func shouldDeferPrefetch(for trackId: String) -> Bool {
+        for (key, l) in live {
+            guard l.transfer != nil, (l.uses[.player] ?? 0) > 0,
+                  let e = entries[key], !e.complete, e.track.id != trackId else { continue }
+            if network.isExpensive || network.isConstrained || quality.isDegraded { return true }
+            let enoughBytes = e.bytes >= 1_500_000
+            let enoughShare = e.totalBytes > 0 && e.bytes * 2 >= e.totalBytes
+            if !enoughBytes && !enoughShare { return true }
+        }
+        return false
+    }
+
     /// (Re)take the prefetch lease that fits the current link.
     private func syncPrefetch() {
-        guard let p = prefetching, let key = p.key, let e = entries[key] else { return }
+        guard let p = prefetching else { return }
+        guard let key = p.key, let e = entries[key] else {
+            guard network.isOnline, !settings.offlineMode, !shouldDeferPrefetch(for: p.trackId) else { return }
+            guard p.task == nil else { return }
+            let track = p.track, quality = p.quality
+            prefetching?.task = Task { [weak self] in
+                var delay = 1.0
+                while !Task.isCancelled {
+                    do {
+                        guard let self, self.isPrefetching(track.id, quality) else { return }
+                        let key = try await self.open(track, quality)
+                        guard !Task.isCancelled, self.isPrefetching(track.id, quality) else { return }
+                        self.prefetching?.key = key
+                        self.prefetching?.task = nil
+                        self.syncPrefetch()
+                        return
+                    } catch where error.isNetworkFailure || error is CancellationError {
+                        // The link hiccuped or switched; the track is still next, try again shortly.
+                    } catch {
+                        if let self, self.isPrefetching(track.id, quality) { self.prefetching = nil }
+                        return
+                    }
+                    try? await Task.sleep(for: .seconds(delay))
+                    delay = min(delay * 2, 8)
+                }
+            }
+            return
+        }
+        if !e.complete, shouldDeferPrefetch(for: p.trackId) {
+            if let lease = p.lease {
+                prefetching?.lease = nil
+                drop(lease)
+            }
+            return
+        }
         let metered = network.isExpensive || network.isConstrained
         // Once complete, only a cache file needs holding (so it survives until it plays).
         let use: Use? = e.complete ? (e.kind == .cache ? .local : nil) : metered ? .prefetchHead : .prefetchAll
@@ -913,13 +964,21 @@ final class TrackStore {
 
     private func reportThroughput(_ bytesPerSecond: Double) {
         // Compare against the stream a player is waiting on, if there is one.
-        let playing = live.compactMap { key, l -> Int? in
+        let active: (bitrate: Int, quality: AudioQuality)? = live.compactMap { key, l -> (Int, AudioQuality)? in
             guard l.transfer != nil, (l.uses[.player] ?? 0) > 0, let e = entries[key], !e.complete else { return nil }
-            if let kbps = e.bitrateKbps { return kbps }
-            guard e.totalBytes > 0, e.track.durationMs > 0 else { return nil }
-            return Int(e.totalBytes * 8 / Int64(e.track.durationMs))
-        }.max()
-        quality.reportThroughput(bytesPerSecond: bytesPerSecond, bitrateKbps: playing.map(Double.init))
+            let kbps: Int
+            if let b = e.bitrateKbps {
+                kbps = b
+            } else if e.totalBytes > 0, e.track.durationMs > 0 {
+                kbps = Int(e.totalBytes * 8 / Int64(e.track.durationMs))
+            } else {
+                kbps = Int(e.quality.nominalKbps)
+            }
+            return (kbps, e.quality)
+        }.max { $0.0 < $1.0 }
+        quality.reportThroughput(bytesPerSecond: bytesPerSecond,
+                                 bitrateKbps: active.map { Double($0.bitrate) },
+                                 playingQuality: active?.quality)
     }
 
     /// React to the link and to settings: retry at once on a path change, park or resume
@@ -943,6 +1002,10 @@ final class TrackStore {
                     if generation != lastGeneration {
                         lastGeneration = generation
                         self.engine.queue.async { [engine = self.engine] in engine.linkChanged() }
+                        // Cancel in-flight stream resolves hanging on the old network path.
+                        let stale = self.opening
+                        self.opening.removeAll()
+                        for entry in stale.values { entry.task.cancel() }
                         for l in self.live.values { l.transfer?.networkChanged() }
                     }
                     self.pumpDownloads()

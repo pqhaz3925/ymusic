@@ -54,8 +54,10 @@ final class QualityController {
     }
 
     /// A throughput sample from an active audio download (bytes over wall time).
-    /// `bitrateKbps` is the bitrate of the stream being fetched, when known.
-    func reportThroughput(bytesPerSecond: Double, bitrateKbps: Double? = nil) {
+    /// `bitrateKbps` is the bitrate of the stream being fetched, when known; `playingQuality` is
+    /// the quality tier of that stream so an already-downgraded ceiling isn't pushed down again
+    /// against an older heavier transfer's bitrate.
+    func reportThroughput(bytesPerSecond: Double, bitrateKbps: Double? = nil, playingQuality: AudioQuality? = nil) {
         guard bytesPerSecond > 0 else { return }
         syncLink()
         let kbps = bytesPerSecond * 8 / 1000
@@ -63,8 +65,10 @@ final class QualityController {
         guard settings.adaptiveQuality, let speed = throughputKbps else { return }
         let now = Date()
         let current = effective
-        // The API reports 0 for FLAC; treat it as unknown.
-        let need = bitrateKbps.flatMap { $0 > 0 ? $0 : nil } ?? current.nominalKbps
+        // Use the measured stream bitrate only when evaluating that stream's own tier;
+        // once `effective` has already stepped below it, compare against the target tier's bitrate.
+        let useStreamBitrate = playingQuality == nil || playingQuality == current
+        let need = (useStreamBitrate ? bitrateKbps.flatMap { $0 > 0 ? $0 : nil } : nil) ?? current.nominalKbps
 
         // Can't sustain the current level with headroom: drop.
         if speed < need * 1.3, current > .lq {

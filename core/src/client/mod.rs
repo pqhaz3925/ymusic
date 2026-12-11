@@ -58,6 +58,11 @@ impl Client {
         &self.http
     }
 
+    /// Drop pooled HTTP connections (call after a network path switch or wake from sleep).
+    pub fn reset_connections(&self) {
+        self.http.reset_connections();
+    }
+
     /// `base_url + path`; `path` must start with `/`.
     pub(crate) fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)

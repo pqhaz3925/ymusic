@@ -35,7 +35,7 @@ nonisolated final class FetchEngine: NSObject, URLSessionDataDelegate, @unchecke
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         // Idle timeout: a connection that went silent is dropped and resumed with Range.
-        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 24 * 3600
         // Retrying is ours to do (with the path monitor), not URLSession's.
         config.waitsForConnectivity = false

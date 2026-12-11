@@ -3,6 +3,7 @@
 //! Every call returns the `result` section of the API envelope, or the whole
 //! body when `result` is absent (same rule as `RequestBase._parse`).
 
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::{Method, RequestBuilder, StatusCode};
@@ -13,37 +14,55 @@ use crate::error::{Error, Result};
 
 pub const USER_AGENT: &str = "Yandex-Music-API";
 pub const CLIENT_HEADER: &str = "YandexMusicAndroid/24023621";
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Extra attempts after the first one, for failures that are safe to repeat.
-pub const RETRIES: u32 = 2;
+pub const RETRIES: u32 = 1;
 
 /// Query / form parameters. Lists must already be joined with `,`.
 pub type Params<'a> = &'a [(&'a str, String)];
 
 #[derive(Clone)]
 pub struct Http {
-    inner: reqwest::Client,
+    inner: Arc<RwLock<reqwest::Client>>,
     token: Option<String>,
     language: String,
     client_header: String,
 }
 
 impl Http {
-    pub fn new(token: Option<String>, language: &str) -> Result<Self> {
-        let inner = reqwest::Client::builder()
+    fn build_client() -> Result<reqwest::Client> {
+        Ok(reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .timeout(DEFAULT_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
-            .pool_idle_timeout(Duration::from_secs(60))
-            .tcp_keepalive(Duration::from_secs(30))
-            .build()?;
+            .pool_idle_timeout(Duration::from_secs(30))
+            .tcp_keepalive(Duration::from_secs(15))
+            .build()?)
+    }
+
+    pub fn new(token: Option<String>, language: &str) -> Result<Self> {
+        let inner = Self::build_client()?;
         Ok(Self {
-            inner,
+            inner: Arc::new(RwLock::new(inner)),
             token: token.filter(|t| !t.is_empty()),
             language: language.to_owned(),
             client_header: CLIENT_HEADER.to_owned(),
         })
+    }
+
+    /// Replace the underlying connection pool so requests after a network path switch
+    /// (Wi-Fi <-> cellular, tower handoff, wake from sleep) don't reuse dead sockets.
+    pub fn reset_connections(&self) {
+        if let Ok(fresh) = Self::build_client() {
+            if let Ok(mut guard) = self.inner.write() {
+                *guard = fresh;
+            }
+        }
+    }
+
+    fn client(&self) -> reqwest::Client {
+        self.inner.read().expect("http client lock poisoned").clone()
     }
 
     pub fn token(&self) -> Option<&str> {
@@ -57,7 +76,7 @@ impl Http {
     /// Request builder with the standard headers applied. Escape hatch for unusual calls.
     pub fn builder(&self, method: Method, url: &str) -> RequestBuilder {
         let mut rb = self
-            .inner
+            .client()
             .request(method, url)
             .header("X-Yandex-Music-Client", &self.client_header)
             .header("Accept-Language", &self.language);
@@ -111,11 +130,12 @@ impl Http {
     /// - connect failures are retried for every method (the request never left);
     /// - timeouts, broken bodies and 502/503/504 are retried for `GET` only.
     async fn execute(&self, rb: RequestBuilder) -> Result<(StatusCode, Vec<u8>)> {
-        let (client, req) = rb.build_split();
+        let (_, req) = rb.build_split();
         let req = req?;
         let is_get = req.method() == Method::GET;
         let mut attempt = 0u32;
         loop {
+            let client = self.client();
             // Bodies here are small in-memory forms/JSON, so cloning always succeeds.
             let Some(this) = req.try_clone() else {
                 return Ok(read(client.execute(req).await?).await?);
@@ -155,8 +175,16 @@ pub fn parse_envelope(bytes: &[u8]) -> Result<Value> {
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
-    let mut data: Value = serde_json::from_slice(bytes)
-        .map_err(|e| Error::InvalidResponse(format!("invalid server response: {e}")))?;
+    let mut data: Value = serde_json::from_slice(bytes).map_err(|e| {
+        // Captive portals / mobile proxies return HTML, and broken connections truncate bodies
+        // mid-JSON; treat both as transient network failures so callers retry instead of dying.
+        let looks_html = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<');
+        if e.is_eof() || looks_html {
+            Error::Network(format!("corrupted or intercepted server response: {e}"))
+        } else {
+            Error::InvalidResponse(format!("invalid server response: {e}"))
+        }
+    })?;
     match data.get_mut("result") {
         Some(r) if !r.is_null() => Ok(r.take()),
         _ => Ok(data),
@@ -245,5 +273,17 @@ mod tests {
     fn error_text() {
         let m = error_message(br#"{"error":"validate","errorDescription":"bad"}"#);
         assert_eq!(m, "validate bad");
+    }
+
+    #[test]
+    fn captive_portal_and_truncated_json_are_network_errors() {
+        assert!(matches!(parse_envelope(b"<html><body>Captive Portal</body></html>"), Err(Error::Network(_))));
+        assert!(matches!(parse_envelope(br#"{"result":{"a":1"#), Err(Error::Network(_))));
+    }
+
+    #[test]
+    fn reset_connections_succeeds() {
+        let http = Http::new(None, "ru").unwrap();
+        http.reset_connections();
     }
 }

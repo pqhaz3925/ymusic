@@ -32,8 +32,8 @@ async fn main() {
     timed!("liked_artists", c.liked_artists(), |v: &Vec<ymusic_core::ffi::FfiArtist>| format!("{}", v.len()));
     timed!("my_playlists", c.my_playlists(), |v: &Vec<ymusic_core::ffi::FfiPlaylist>| format!("{}", v.len()));
     timed!("history", c.tracks_of("history".into(), String::new()), |v: &Vec<ymusic_core::ffi::FfiTrack>| format!("{}", v.len()));
-    timed!("wave", c.wave_tracks("user:onyourwave".into(), vec![]), |v: &Vec<ymusic_core::ffi::FfiTrack>| format!("{}", v.len()));
-    timed!("wave collection", c.wave_tracks("personal:collection".into(), vec![]), |v: &Vec<ymusic_core::ffi::FfiTrack>| format!("{}", v.len()));
+    timed!("wave", c.wave_tracks("user:onyourwave".into(), vec![], None), |v: &ymusic_core::ffi::FfiWaveBatch| format!("{}", v.tracks.len()));
+    timed!("wave collection", c.wave_tracks("personal:collection".into(), vec![], None), |v: &ymusic_core::ffi::FfiWaveBatch| format!("{}", v.tracks.len()));
     for q in ["lq", "nq", "hq", "lossless"] {
         timed!(q, c.stream_url("366604".into(), q.into(), vec![]), |s: &ymusic_core::ffi::FfiStream| format!(
             "codec={} bitrate={:?} granted={} enc={}",

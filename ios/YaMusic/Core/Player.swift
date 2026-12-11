@@ -3,6 +3,9 @@ import Foundation
 import Observation
 #if canImport(UIKit)
 import UIKit
+#elseif os(macOS)
+import AppKit
+import CoreAudio
 #endif
 
 /// Playback engine. Public API is fixed (UI codes against it).
@@ -51,6 +54,11 @@ final class Player {
         set { avPlayer.volume = newValue }
     }
 
+    /// Hooks wired by `AppModel` for offline-safe reporting and account-level likes/dislikes.
+    @ObservationIgnored var onReportPlay: ((PlayReport, Bool) -> Void)?
+    @ObservationIgnored var onLike: ((Track) -> Void)?
+    @ObservationIgnored var onDislike: ((Track) -> Void)?
+
     // MARK: Internals
 
     // The "downloaded only" switch is not a network failure: say which of the two it is.
@@ -83,7 +91,7 @@ final class Player {
     private let quality: QualityController
     private let network: NetworkMonitor
     private let settings: AppSettings
-    private let avPlayer = AVPlayer()
+    private var avPlayer = AVPlayer()
     private let nowPlaying = NowPlaying()
     /// Tells whoever draws the spectrum where the playhead is.
     private var playhead: PlayheadClock { spectrumSource.clock }
@@ -98,6 +106,7 @@ final class Player {
     @ObservationIgnored private var itemObservers: [any NSObjectProtocol] = []
     @ObservationIgnored private var playerObservations: [NSKeyValueObservation] = []
     @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var clockInstalled = false
 
     /// Bumped whenever what should be sounding changes (new track, reload, stop). Every async
     /// continuation captures it and backs off when it is stale, so rapid skips can't play an old track.
@@ -116,6 +125,12 @@ final class Player {
     // The listen in progress.
     /// The track that actually produced sound; `nil` until it does.
     @ObservationIgnored private var session: Track?
+    /// Stable UUID for the active listen so checkpoint + final reports deduplicate on the server.
+    @ObservationIgnored private var sessionPlayId: String?
+    /// May differ from the active station for a manually queued track. Capture before index advances.
+    @ObservationIgnored private var sessionStationId: String?
+    /// Highest `playedSeconds` already checkpointed for `session` (prevents duplicate sends).
+    @ObservationIgnored private var lastCheckpointPlayed: TimeInterval = 0
     /// Seconds heard before `segmentStart` (seeks and reloads split a listen into segments).
     @ObservationIgnored private var listened: TimeInterval = 0
     @ObservationIgnored private var segmentStart: TimeInterval = 0
@@ -124,12 +139,16 @@ final class Player {
     @ObservationIgnored private var failures = 0
 
     // Weak network.
-    /// A stream's header is being fetched: no item yet, but already waiting for data.
+    /// A stream's URL or header is being fetched: no item yet, but already waiting for data.
     @ObservationIgnored private var loadingStream = false
+    /// Quality requested by the current `load(_:)` before `adopt(_:)` sets `currentQuality`.
+    @ObservationIgnored private var requestedQuality: AudioQuality?
     @ObservationIgnored private var stallReported = false
     /// When the current item last ran out of data mid-play.
     @ObservationIgnored private var lastDry: ContinuousClock.Instant?
     @ObservationIgnored private var pushTask: Task<Void, Never>?
+    @ObservationIgnored private var pauseNudgeTask: Task<Void, Never>?
+    @ObservationIgnored private var localStallTask: Task<Void, Never>?
     /// The stall outlived the downgrade deadline; a path change is worth a reload.
     @ObservationIgnored private var stalledLong = false
     /// Backstop for an item that neither plays nor fails. Outlives short bursts of sound.
@@ -140,12 +159,20 @@ final class Player {
     @ObservationIgnored private var whenOnline: Deferred?
     @ObservationIgnored private var networkWatch: Task<Void, Never>?
 
-    // My Wave.
-    @ObservationIgnored private var refilling = false
+    // First fetch and refills are mutually exclusive. Cancelling the owning task invalidates
+    // that wave even if its replacement uses the very same station id.
     @ObservationIgnored private var waveTask: Task<Void, Never>?
     @ObservationIgnored private var awaitingRefill = false
+    /// One per position during a wave. Manual additions have no rotor origin.
+    @ObservationIgnored private var waveOrigins: [WaveOrigin?] = []
+    @ObservationIgnored private var pendingWaveFeedback: [WaveFeedbackReport] = []
+    @ObservationIgnored private var feedbackTask: Task<Void, Never>?
 
     @ObservationIgnored private var resumeAfterInterruption = false
+    #if os(macOS)
+    @ObservationIgnored private var routeRecoveryTask: Task<Void, Never>?
+    @ObservationIgnored private var needsMacRebind = false
+    #endif
 
     init(service: any MusicService, store: TrackStore, quality: QualityController,
          network: NetworkMonitor, settings: AppSettings) {
@@ -154,28 +181,63 @@ final class Player {
         self.quality = quality
         self.network = network
         self.settings = settings
-        avPlayer.automaticallyWaitsToMinimizeStalling = true
-        avPlayer.actionAtItemEnd = .pause
-        // Audio-only: AirPlay goes through the audio route, which keeps the tap working.
-        avPlayer.allowsExternalPlayback = false
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         #endif
         // The store's loader can die without the item ever failing (the player just plays
         // out its buffer and waits): it tells us instead.
         store.onStreamFailure = { [weak self] trackId, _ in self?.streamFailed(trackId) }
+        configurePlayer()
         installRemoteCommands()
-        observePlayer()
         observeSession()
         observeAppLifecycle()
         watchNetwork()
     }
 
+    private func configurePlayer() {
+        avPlayer.automaticallyWaitsToMinimizeStalling = true
+        avPlayer.actionAtItemEnd = .pause
+        // Audio-only: AirPlay goes through the audio route, which keeps the tap working.
+        avPlayer.allowsExternalPlayback = false
+        observePlayer()
+        if clockInstalled { installClock() }
+    }
+
     // MARK: Public API
 
-    func playWave(_ stationId: String) {
+    /// An account switch must not let late network work use the replacement service.
+    func resetForAccountChange() {
+        feedbackTask?.cancel()
+        feedbackTask = nil
+        pendingWaveFeedback.removeAll()
+        cancelWave()
+        session = nil
+        queue = []
+        index = 0
+        duration = 0
+        failures = 0
+        notice = nil
+        resumeAfterInterruption = false
+        #if os(macOS)
+        routeRecoveryTask?.cancel()
+        routeRecoveryTask = nil
+        #endif
+        clearStreamInfo()
+        finishQueue()
+    }
+
+    private func cancelWave() {
         waveTask?.cancel()
+        waveTask = nil
+        waveStationId = nil
+        waveOrigins.removeAll()
+        awaitingRefill = false
+    }
+
+    func playWave(_ stationId: String) {
+        reportLeaving(finished: false)
         closeSession()
+        cancelWave()
         generation += 1
         teardownItem()
         waveStationId = stationId
@@ -196,20 +258,22 @@ final class Player {
         }
         let svc = service
         waveTask = Task {
-            await svc.waveFeedback(stationId: stationId, track: nil, event: .radioStarted)
-            var batch: [Track] = []
-            var offline = false
+            guard !Task.isCancelled else { return }
+            let batch: WaveBatch
             do {
-                batch = try await svc.waveTracks(stationId: stationId, queue: [])
+                batch = try await svc.waveTracks(stationId: stationId, queue: [], sessionId: nil)
             } catch {
-                offline = !networkUsable || error.isNetworkFailure
-            }
-            guard !Task.isCancelled, waveStationId == stationId else { return }
-            guard !batch.isEmpty else {
-                if offline { parkOffline(resume: .wave(stationId)) } else { finishQueue() }
+                guard !Task.isCancelled else { return }
+                waveTask = nil
+                if !networkUsable || error.isNetworkFailure { parkOffline(resume: .wave(stationId)) }
+                else { finishQueue() }
                 return
             }
-            queue = batch
+            guard !Task.isCancelled else { return }
+            waveTask = nil
+            guard !batch.tracks.isEmpty else { finishQueue(); return }
+            queue = batch.tracks
+            waveOrigins = Array(repeating: batch.origin, count: queue.count)
             index = 0
             start(autoplay: isPlaying)
         }
@@ -217,10 +281,24 @@ final class Player {
 
     func play(_ tracks: [Track], startAt: Int = 0) {
         guard !tracks.isEmpty else { return }
-        waveTask?.cancel()
-        waveStationId = nil
+        reportLeaving(finished: false)
+        closeSession()
+        cancelWave()
         queue = tracks
         index = min(max(startAt, 0), tracks.count - 1)
+        failures = 0
+        start()
+    }
+
+    /// Jump to an entry in the current queue without dropping an active wave session.
+    func select(index target: Int) {
+        guard queue.indices.contains(target) else { return }
+        if target == index, !idle {
+            if !isPlaying { resume() }
+            return
+        }
+        reportLeaving(finished: false)
+        index = target
         failures = 0
         start()
     }
@@ -231,7 +309,11 @@ final class Player {
         if queue.isEmpty {
             play(tracks)
         } else {
-            queue.insert(contentsOf: tracks, at: min(index + 1, queue.count))
+            let insertion = min(index + 1, queue.count)
+            queue.insert(contentsOf: tracks, at: insertion)
+            if waveStationId != nil {
+                waveOrigins.insert(contentsOf: repeatElement(nil, count: tracks.count), at: insertion)
+            }
             prefetchNext()
         }
     }
@@ -244,6 +326,9 @@ final class Player {
         } else {
             let wasLast = index == queue.count - 1
             queue.append(contentsOf: tracks)
+            if waveStationId != nil {
+                waveOrigins.append(contentsOf: repeatElement(nil, count: tracks.count))
+            }
             if wasLast { prefetchNext() }
         }
     }
@@ -279,15 +364,12 @@ final class Player {
         playhead.stop()
         if let item {
             let time = CMTime(seconds: t, preferredTimescale: 600)
-            if item.status == .readyToPlay {
-                seekSerial += 1
-                let serial = seekSerial
-                seekTarget = t
-                item.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                    Task { @MainActor [weak self] in self?.seekFinished(serial) }
-                }
-            } else {
-                item.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+            let tol = isLocalPlayback ? CMTime.zero : CMTime(seconds: 0.25, preferredTimescale: 600)
+            seekSerial += 1
+            let serial = seekSerial
+            seekTarget = t
+            item.seek(to: time, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.seekFinished(serial) }
             }
         }
         publishNowPlaying()
@@ -295,22 +377,31 @@ final class Player {
 
     func dislikeCurrent() {
         guard let track = current else { return }
-        if let station = waveStationId {
-            let svc = service
-            Task { await svc.waveFeedback(stationId: station, track: track, event: .dislike) }
+        let played = currentPlayedSeconds
+        if waveStationId != nil {
+            sendWaveFeedback(.dislike(playedSeconds: played), track: track)
         }
+        onDislike?(track)
         advance()
+    }
+
+    /// Inform the active wave session when a track from its queue is liked or unliked.
+    func notifyLikeChanged(_ track: Track, liked: Bool) {
+        guard waveStationId != nil else { return }
+        sendWaveFeedback(liked ? .like : .unlike, track: track)
     }
 
     // MARK: Transport
 
     func pause() {
+        pauseNudgeTask?.cancel(); pauseNudgeTask = nil
         avPlayer.pause()
         // Parked offline: a pause means "don't start by yourself when the network is back".
         if idle { whenOnline = nil }
         guard isPlaying else { return }
         isPlaying = false
         elapsed = position
+        endStall()
         updateBuffering()
         publishNowPlaying()
     }
@@ -323,6 +414,13 @@ final class Player {
         }
         // Mid-fetch / mid-retry there is no item yet; it starts by itself once it arrives.
         isPlaying = true
+        #if os(macOS)
+        if needsMacRebind, item != nil {
+            needsMacRebind = false
+            reload()
+            return
+        }
+        #endif
         if item != nil {
             activateSession()
             go()
@@ -359,8 +457,16 @@ final class Player {
         // controller allows right now.
         let wanted = quality.effective
         let allowNetwork = networkUsable
+        requestedQuality = wanted
+        // Track URL resolution under the stall clock & watchdog too, so a hung API socket on
+        // mobile internet still downgrades, reacts to path changes, and recovers.
+        if allowNetwork, !store.hasLocalCopy(track.id) {
+            loadingStream = true
+            beginStall(confirmed: false)
+        }
         loadTask?.cancel()
         loadTask = Task {
+            guard !Task.isCancelled, gen == generation else { return }
             do {
                 let playable = try await store.playable(for: track, quality: wanted, allowNetwork: allowNetwork)
                 guard gen == generation else { return }
@@ -385,7 +491,10 @@ final class Player {
         currentCodec = playable.codec
         currentBitrateKbps = playable.bitrateKbps
         isLocalPlayback = playable.isLocal
-        if !playable.isLocal {
+        if playable.isLocal {
+            loadingStream = false
+            endStall()
+        } else {
             // No item yet, so the player can't tell us it is waiting: a slow header is a stall too.
             loadingStream = true
             beginStall(confirmed: false)
@@ -400,8 +509,17 @@ final class Player {
         loadingStream = false
         lastDry = nil
         if resumePosition > 0 {
-            item.seek(to: CMTime(seconds: resumePosition, preferredTimescale: 600),
-                      toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+            // Keep `seekTarget` until the seek lands so `position` never transiently reads 0
+            // during a quality-downgrade or stall reload.
+            seekSerial += 1
+            let serial = seekSerial
+            let target = resumePosition
+            seekTarget = target
+            let tol = isLocalPlayback ? CMTime.zero : CMTime(seconds: 0.5, preferredTimescale: 600)
+            item.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                      toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.seekFinished(serial) }
+            }
         }
         observe(item, generation: gen)
         avPlayer.replaceCurrentItem(with: item)
@@ -427,7 +545,12 @@ final class Player {
     private func teardownItem() {
         loadTask?.cancel(); loadTask = nil
         retryTask?.cancel(); retryTask = nil
+        pauseNudgeTask?.cancel(); pauseNudgeTask = nil
+        #if os(macOS)
+        needsMacRebind = false
+        #endif
         loadingStream = false
+        requestedQuality = nil
         endStall()
         watchdog?.cancel()
         watchdog = nil
@@ -510,7 +633,44 @@ final class Player {
             avPlayer.observe(\.reasonForWaitingToPlay, options: [.new]) { [weak self] _, _ in
                 Task { @MainActor [weak self] in self?.timeControlChanged() }
             },
+            avPlayer.observe(\.status, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.playerStatusChanged() }
+            },
         ]
+    }
+
+    private func playerStatusChanged() {
+        guard avPlayer.status == .failed else { return }
+        recreatePlayer()
+    }
+
+    /// Replace a dead `AVPlayer` (after `.failed`, `mediaserverd` or `coreaudiod` restart)
+    /// and resume the current track from where it was.
+    private func recreatePlayer() {
+        let savedVolume = avPlayer.volume
+        let shouldResume = !idle && current != nil
+        let at = shouldResume ? position : 0
+        let hadClock = clockInstalled
+        if shouldResume {
+            listened += max(0, at - segmentStart)
+            generation += 1
+            teardownItem()
+            resumePosition = at
+            segmentStart = at
+        } else {
+            teardownItem()
+        }
+        removeClock()
+        playerObservations.forEach { $0.invalidate() }
+        playerObservations = []
+        avPlayer = AVPlayer()
+        avPlayer.volume = savedVolume
+        clockInstalled = hadClock
+        configurePlayer()
+        if shouldResume, let track = current {
+            updateBuffering()
+            if !waitsForNetwork(track) { load(track) }
+        }
     }
 
     private func observe(_ item: AVPlayerItem, generation gen: Int) {
@@ -566,6 +726,7 @@ final class Player {
         guard item != nil else { return }
         switch avPlayer.timeControlStatus {
         case .playing:
+            pauseNudgeTask?.cancel(); pauseNudgeTask = nil
             // After `playImmediately` the status says "playing" before any sound: trust the clock.
             if isAdvancing {
                 if soundSince == nil { soundSince = .now }
@@ -575,14 +736,37 @@ final class Player {
                 beginStall(confirmed: false)
             }
         case .waitingToPlayAtSpecifiedRate:
-            if avPlayer.reasonForWaitingToPlay == .toMinimizeStalls { beginStall(confirmed: false) }
+            pauseNudgeTask?.cancel(); pauseNudgeTask = nil
+            // Catch `.evaluatingBufferingRate` and `nil` as well as `.toMinimizeStalls`.
+            if isPlaying { beginStall(confirmed: false) }
         case .paused:
-            endStall()
+            if isPlaying {
+                // AVPlayer paused on its own (macOS audio route hiccup, CoreAudio glitch,
+                // missed startup push): nudge it and arm recovery instead of staying silent.
+                beginStall(confirmed: false)
+                schedulePauseNudge()
+            } else {
+                pauseNudgeTask?.cancel(); pauseNudgeTask = nil
+                endStall()
+            }
         @unknown default:
             break
         }
         syncPlayhead()
         updateBuffering()
+    }
+
+    private func schedulePauseNudge() {
+        guard pauseNudgeTask == nil else { return }
+        let gen = generation
+        pauseNudgeTask = Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, gen == generation else { return }
+            pauseNudgeTask = nil
+            guard isPlaying, item != nil, avPlayer.timeControlStatus == .paused else { return }
+            activateSession()
+            go()
+        }
     }
 
     /// The item's clock is running: sound is actually coming out.
@@ -599,6 +783,9 @@ final class Player {
         }
         guard session == nil, let track = current else { return }
         session = track
+        sessionStationId = waveOrigins.indices.contains(index) && waveOrigins[index] != nil ? waveStationId : nil
+        sessionPlayId = UUID().uuidString.lowercased()
+        lastCheckpointPlayed = 0
         failures = 0
         sendWaveFeedback(.trackStarted, track: track)
         refillIfNeeded()
@@ -631,20 +818,45 @@ final class Player {
         recover()
     }
 
+    /// Forward audio buffered ahead of the playhead, in seconds.
+    private var bufferedAhead: TimeInterval {
+        guard let item, itemReady else { return 0 }
+        let now = item.currentTime().seconds
+        guard now.isFinite else { return 0 }
+        var ahead = 0.0
+        for value in item.loadedTimeRanges {
+            let r = value.timeRangeValue
+            let start = r.start.seconds, end = (r.start + r.duration).seconds
+            if start.isFinite, end.isFinite, start <= now + 0.25, end > now {
+                ahead = max(ahead, end - now)
+            }
+        }
+        return ahead
+    }
+
     /// The item ran out of data mid-play.
     private func itemStalled(_ gen: Int) {
-        guard gen == generation, isPlaying, !isLocalPlayback else { return }
+        guard gen == generation, isPlaying else { return }
+        if isLocalPlayback {
+            beginStall(confirmed: false)
+            go()
+            return
+        }
         let now = ContinuousClock.now
         // The notification comes in bursts.
         if let lastDry, now - lastDry < .seconds(1) { return }
         let again = lastDry.map { now - $0 < .seconds(20) } ?? false
         lastDry = now
         guard again else {
-            // First time in a while, and often not the network at all: a few seconds in, the
-            // player's reader switches to half-minute blocks and starves the playhead while data
-            // keeps arriving. Push it. If there really is nothing, the stall clock deals with it.
+            // First time in a while. If data is already buffered (the reader block-switch
+            // quirk), push immediately; otherwise let a small cushion accumulate first so
+            // weak links don't stutter every few hundred milliseconds.
             beginStall(confirmed: false)
-            go()
+            if bufferedAhead >= 1.5 {
+                go()
+            } else {
+                schedulePush(after: .seconds(2), generation: gen)
+            }
             return
         }
         // Dry again right after a push: the link can't carry this quality.
@@ -654,9 +866,13 @@ final class Player {
             return
         }
         // Nothing lower to switch to: let some buffer build up, then push again.
+        schedulePush(after: .seconds(4), generation: gen)
+    }
+
+    private func schedulePush(after delay: Duration, generation gen: Int) {
         pushTask?.cancel()
         pushTask = Task {
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, gen == generation, isStalled else { return }
             go()
         }
@@ -702,6 +918,7 @@ final class Player {
     }
 
     private func installClock() {
+        clockInstalled = true
         guard timeObserver == nil else { return }
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshElapsed() }
@@ -710,6 +927,7 @@ final class Player {
     }
 
     private func removeClock() {
+        clockInstalled = false
         guard let timeObserver else { return }
         avPlayer.removeTimeObserver(timeObserver)
         self.timeObserver = nil
@@ -740,12 +958,28 @@ final class Player {
         #if canImport(UIKit)
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.removeClock() }
+            MainActor.assumeIsolated {
+                self?.removeClock()
+                if self?.isPlaying == false { self?.checkpointSession(persistFirst: true) }
+            }
         }
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.installClock() }
         }
+        nc.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleWillTerminate() }
+        }
+        #elseif os(macOS)
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleWillTerminate() }
+        }
         #endif
+    }
+
+    private func handleWillTerminate() {
+        reportLeaving(finished: false)
+        checkpointSession(persistFirst: true)
     }
 
     // MARK: Weak network
@@ -760,7 +994,25 @@ final class Player {
     /// Playback ran dry (`confirmed`) or is waiting for data. One stall = one report to the
     /// quality controller, sent once the wait has lasted; a long one gets a lower-quality item.
     private func beginStall(confirmed: Bool) {
-        guard isPlaying, loadingStream || (item != nil && !isLocalPlayback) else { return }
+        guard isPlaying else { return }
+        if isLocalPlayback, !loadingStream {
+            // Local/cached files should never stall; if CoreAudio or AVPlayer hangs, nudge
+            // and then rebuild the item without reporting a network stall.
+            guard item != nil, localStallTask == nil else { return }
+            let gen = generation
+            localStallTask = Task {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, gen == generation, isPlaying, item != nil, !isAdvancing else { return }
+                activateSession()
+                go()
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, gen == generation, isPlaying, item != nil, !isAdvancing else { return }
+                localStallTask = nil
+                reload()
+            }
+            return
+        }
+        guard loadingStream || item != nil else { return }
         if confirmed { reportStallOnce() }
         guard stallTask == nil else { return }
         let gen = generation
@@ -776,19 +1028,19 @@ final class Player {
                 guard !Task.isCancelled, gen == generation, isStalled else { return }
                 // Hardly anything of this track was heard, and the controller already asks for less:
                 // there is no reason to keep waiting for the heavier file.
-                if position < 5, let playing = currentQuality, quality.effective < playing {
+                if position < 5, let active = currentQuality ?? requestedQuality, quality.effective < active {
                     reload()
                     return
                 }
             }
             stalledLong = true
             // The controller has stepped down by now (if it may): continue this track at that level.
-            if let playing = currentQuality, quality.effective < playing { reload() }
+            if let active = currentQuality ?? requestedQuality, quality.effective < active { reload() }
         }
     }
 
     /// An item can sit there ready, error-free and silent for ever. Half a minute without
-    /// sound is treated as a failure: same retries, then the next track.
+    /// sound is treated as a failure — unless bytes are still actively arriving on a slow link.
     private func armWatchdog() {
         // Sound held for a while since it was armed: that shortage is over, this is a new one.
         if let soundSince, ContinuousClock.now - soundSince >= .seconds(10) {
@@ -802,8 +1054,19 @@ final class Player {
             try? await Task.sleep(for: .seconds(30))
             guard !Task.isCancelled, gen == generation else { return }
             watchdog = nil
-            // Caught in a short burst of sound: the next stall arms it again.
-            if isStalled { recover() }
+            guard isStalled else { return }
+            // On a very slow mobile link already at the lowest quality, keep the item alive
+            // as long as bytes are still flowing into `Transfer` instead of discarding it.
+            if !loadingStream, item != nil, let track = current, store.isReceivingData(track.id) {
+                if let playing = currentQuality, quality.effective < playing {
+                    reload()
+                } else {
+                    if bufferedAhead >= 2.0 { go() }
+                    armWatchdog()
+                }
+                return
+            }
+            recover()
         }
     }
 
@@ -812,6 +1075,8 @@ final class Player {
         stallTask = nil
         pushTask?.cancel()
         pushTask = nil
+        localStallTask?.cancel()
+        localStallTask = nil
         stallReported = false
         stalledLong = false
     }
@@ -877,7 +1142,25 @@ final class Player {
         let gen = generation
         guard retries < Self.backoff.count else {
             failures += 1
-            if failures >= 4 { finishQueue() } else { advance(autoplay: isPlaying) }
+            if failures >= 4 {
+                // Four tracks in a row failed: on a dead 1-bar mobile signal, park so playback
+                // auto-resumes when the path changes instead of silently giving up forever.
+                let wanted = isPlaying
+                closeSession()
+                generation += 1
+                teardownItem()
+                idle = true
+                awaitingRefill = false
+                failures = 0
+                isPlaying = false
+                resetPosition()
+                notice = Self.noticeWaiting
+                whenOnline = wanted ? .startTrack : nil
+                updateBuffering()
+                publishNowPlaying()
+            } else {
+                advance(autoplay: isPlaying)
+            }
             return
         }
         let delay = Self.backoff[retries]
@@ -942,6 +1225,7 @@ final class Player {
     private func networkChanged() {
         guard networkUsable else { return }
         if notice != nil { notice = nil }
+        flushPendingWaveFeedback()
         if let deferred = whenOnline {
             whenOnline = nil
             switch deferred {
@@ -958,46 +1242,84 @@ final class Player {
 
     // MARK: My Wave
 
-    private func sendWaveFeedback(_ event: WaveFeedback, track: Track?) {
-        guard let station = waveStationId else { return }
+    private func sendWaveFeedback(_ event: WaveFeedback, track: Track) {
+        guard waveStationId != nil else { return }
+        let position = current?.id == track.id ? index : queue.lastIndex { $0.id == track.id }
+        guard let position, waveOrigins.indices.contains(position), let origin = waveOrigins[position] else { return }
+        let report = WaveFeedbackReport(origin: origin, trackId: track.id,
+                                        event: event, timestamp: Self.isoFormatter.string(from: Date()))
+        pendingWaveFeedback.append(report)
+        if pendingWaveFeedback.count > 50 { pendingWaveFeedback.removeFirst() }
+        flushPendingWaveFeedback()
+    }
+
+    /// The outbox survives changes of playlist/station, but belongs to exactly one account.
+    /// Always send in order, even when reconnecting as another track starts.
+    private func flushPendingWaveFeedback() {
+        guard feedbackTask == nil, !pendingWaveFeedback.isEmpty, networkUsable else { return }
         let svc = service
-        Task { await svc.waveFeedback(stationId: station, track: track, event: event) }
+        feedbackTask = Task {
+            defer { if !Task.isCancelled { feedbackTask = nil } }
+            var retries = 0
+            while !Task.isCancelled, networkUsable, let report = pendingWaveFeedback.first {
+                do {
+                    try await svc.waveFeedback(report)
+                } catch where error.isNetworkFailure {
+                    // A path change may already have fired while this request was in flight.
+                    guard !Task.isCancelled, networkUsable, retries < Self.backoff.count else { return }
+                    try? await Task.sleep(for: .seconds(Self.backoff[retries]))
+                    retries += 1
+                    continue
+                } catch {
+                    #if DEBUG
+                    print("waveFeedback failed: \(error)")
+                    #endif
+                }
+                guard !Task.isCancelled else { return }
+                retries = 0
+                // The in-flight item can have aged out of the bounded queue.
+                if pendingWaveFeedback.first?.id == report.id { pendingWaveFeedback.removeFirst() }
+            }
+        }
     }
 
     /// Reports how the current track ended (finished vs. skipped) to the wave.
     /// Tracks that never got to sound are not reported.
     private func reportLeaving(finished: Bool) {
         guard waveStationId != nil, let track = session else { return }
-        let at = position
+        let played = currentPlayedSeconds
         if finished {
-            sendWaveFeedback(.trackFinished(playedSeconds: max(at, duration)), track: track)
+            sendWaveFeedback(.trackFinished(playedSeconds: played), track: track)
         } else {
-            sendWaveFeedback(.skip(playedSeconds: at), track: track)
+            sendWaveFeedback(.skip(playedSeconds: played), track: track)
         }
     }
 
     private func refillIfNeeded() {
-        guard let station = waveStationId, !refilling, queue.count - index - 1 < 2 else { return }
+        guard let station = waveStationId, waveTask == nil, queue.count - index - 1 < 2,
+              let origin = waveOrigins.reversed().lazy.compactMap({ $0 }).first else { return }
         guard networkUsable else {
             if awaitingRefill { parkOffline(resume: .advance) }
             return
         }
-        refilling = true
         let svc = service
-        let ids = queue.map(\.id)
-        Task {
-            var batch: [Track] = []
+        let ids = queue.suffix(100).map(\.id)
+        waveTask = Task {
+            guard !Task.isCancelled else { return }
             var offline = false
             do {
-                batch = try await svc.waveTracks(stationId: station, queue: ids)
+                let batch = try await svc.waveTracks(stationId: station, queue: ids, sessionId: origin.sessionId)
+                guard !Task.isCancelled else { return }
+                let known = Set(queue.map(\.id))
+                let fresh = batch.tracks.filter { !known.contains($0.id) }
+                let additions = fresh.isEmpty ? batch.tracks : fresh
+                queue.append(contentsOf: additions)
+                waveOrigins.append(contentsOf: repeatElement(batch.origin, count: additions.count))
             } catch {
+                guard !Task.isCancelled else { return }
                 offline = !networkUsable || error.isNetworkFailure
             }
-            refilling = false
-            guard waveStationId == station else { return }
-            let known = Set(queue.map(\.id))
-            let fresh = batch.filter { !known.contains($0.id) }
-            queue.append(contentsOf: fresh.isEmpty ? batch : fresh)
+            waveTask = nil
             if awaitingRefill {
                 awaitingRefill = false
                 if index + 1 < queue.count {
@@ -1015,24 +1337,85 @@ final class Player {
 
     private func likeCurrent() {
         guard let track = current else { return }
-        sendWaveFeedback(.like, track: track)
-        let svc = service
-        Task { try? await svc.setLiked(true, track: track) }
+        if let onLike {
+            onLike(track)
+        } else {
+            notifyLikeChanged(track, liked: true)
+            let svc = service
+            Task { try? await svc.setLiked(true, track: track) }
+        }
     }
 
     // MARK: Reporting and prefetch
 
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    /// Total seconds actually heard in the active listen across seeks and reloads.
+    private var currentPlayedSeconds: TimeInterval {
+        guard session != nil else { return 0 }
+        return listened + max(0, position - segmentStart)
+    }
+
+    private func reportFrom(stationId: String?) -> String {
+        guard let station = stationId else { return "mobile-own-ymusic" }
+        let sanitized = station
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: ",", with: "-")
+        return "radio-mobile-\(sanitized)"
+    }
+
+    private func makePlayReport(track: Track, played: TimeInterval) -> PlayReport {
+        let len = duration > 0 ? duration : Double(track.durationMs) / 1000
+        return PlayReport(
+            playId: sessionPlayId ?? UUID().uuidString.lowercased(),
+            trackId: track.id,
+            albumId: track.albumId,
+            durationSeconds: max(0, len),
+            playedSeconds: max(0, played),
+            endPositionSeconds: max(0, position),
+            fromCache: isLocalPlayback,
+            timestamp: Self.isoFormatter.string(from: Date()),
+            from: reportFrom(stationId: sessionStationId)
+        )
+    }
+
+    private func emitPlayReport(_ report: PlayReport, persistFirst: Bool) {
+        if let onReportPlay {
+            onReportPlay(report, persistFirst)
+        } else {
+            let svc = service
+            Task { try? await svc.reportPlay(report) }
+        }
+    }
+
+    /// Flush an in-progress listen without closing it (paused in background, or app exit).
+    /// Reuses `sessionPlayId` so a later final report updates/deduplicates the same listen.
+    private func checkpointSession(persistFirst: Bool) {
+        guard let track = session else { return }
+        let played = currentPlayedSeconds
+        guard played >= 10, played > lastCheckpointPlayed + 1 else { return }
+        lastCheckpointPlayed = played
+        emitPlayReport(makePlayReport(track: track, played: played), persistFirst: persistFirst)
+    }
+
     /// The listen in progress is over (finished, skipped, replaced): tell the service if it
     /// was a real one. Must run while the old item is still attached.
     private func closeSession() {
-        defer { listened = 0 }
+        defer {
+            listened = 0
+            sessionPlayId = nil
+            sessionStationId = nil
+            lastCheckpointPlayed = 0
+        }
         guard let track = session else { return }
+        let played = currentPlayedSeconds
         session = nil
-        let played = listened + max(0, position - segmentStart)
-        guard played >= 10 else { return }
-        let svc = service
-        let fromCache = isLocalPlayback
-        Task { await svc.reportPlay(track: track, playedSeconds: played, fromCache: fromCache) }
+        guard played >= 10, played > lastCheckpointPlayed + 1 else { return }
+        emitPlayReport(makePlayReport(track: track, played: played), persistFirst: false)
     }
 
     private func prefetchNext() {
@@ -1094,8 +1477,61 @@ final class Player {
             let reason = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             Task { @MainActor [weak self] in self?.handleRouteChange(reason) }
         }
+        nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+                self?.recreatePlayer()
+            }
+        }
+        #elseif os(macOS)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.service.resetConnections()
+                self?.scheduleMacAudioRecovery(recreate: false)
+            }
+        }
+        var outputAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &outputAddr, DispatchQueue.main) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.scheduleMacAudioRecovery(recreate: false) }
+        }
+        var restartAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyServiceRestarted,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &restartAddr, DispatchQueue.main) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.scheduleMacAudioRecovery(recreate: true) }
+        }
         #endif
     }
+
+    #if os(macOS)
+    /// Re-bind `AVPlayerItem` (and its `MTAudioProcessingTap`) after a macOS output device switch
+    /// or wake from sleep, or recreate `AVPlayer` if `coreaudiod` restarted.
+    private func scheduleMacAudioRecovery(recreate: Bool) {
+        routeRecoveryTask?.cancel()
+        routeRecoveryTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            routeRecoveryTask = nil
+            if recreate || avPlayer.status == .failed {
+                recreatePlayer()
+                return
+            }
+            guard !idle, item != nil else { return }
+            if isPlaying {
+                reload()
+            } else {
+                needsMacRebind = true
+            }
+        }
+    }
+    #endif
 
     #if os(iOS)
     private func handleInterruption(_ typeRaw: UInt?, _ optionsRaw: UInt?) {

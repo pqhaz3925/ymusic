@@ -58,19 +58,26 @@ pub enum WaveFeedback {
     TrackFinished { track_id: String, played_seconds: f64 },
     Skip { track_id: String, played_seconds: f64 },
     Like { track_id: String },
-    Dislike { track_id: String },
+    Unlike { track_id: String },
+    Dislike { track_id: String, played_seconds: f64 },
 }
 
 impl WaveFeedback {
     /// Build the API event with the given timestamp (`None`, `""` or `0` mean "now").
     pub fn to_event(&self, timestamp: Option<Value>) -> SessionEvent {
+        let round_secs = |s: f64| (s.max(0.0) * 10.0).round() / 10.0;
         let (kind, track_id, secs) = match self {
             Self::RadioStarted => ("radioStarted", None, None),
             Self::TrackStarted { track_id } => ("trackStarted", Some(track_id), None),
-            Self::TrackFinished { track_id, played_seconds } => ("trackFinished", Some(track_id), Some(*played_seconds)),
-            Self::Skip { track_id, played_seconds } => ("skip", Some(track_id), Some(*played_seconds)),
+            Self::TrackFinished { track_id, played_seconds } => {
+                ("trackFinished", Some(track_id), Some(round_secs(*played_seconds)))
+            }
+            Self::Skip { track_id, played_seconds } => ("skip", Some(track_id), Some(round_secs(*played_seconds))),
             Self::Like { track_id } => ("like", Some(track_id), None),
-            Self::Dislike { track_id } => ("dislike", Some(track_id), None),
+            Self::Unlike { track_id } => ("unlike", Some(track_id), None),
+            Self::Dislike { track_id, played_seconds } => {
+                ("dislike", Some(track_id), Some(round_secs(*played_seconds)))
+            }
         };
         SessionEvent {
             r#type: Some(kind.to_owned()),
@@ -311,5 +318,26 @@ impl Client {
         }
         let v = self.http.post_json(&self.url("/rotor/combined/session/landing"), &[], &Value::Object(body)).await?;
         from_value_opt(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wave_feedback_events_carry_required_fields() {
+        let dislike = WaveFeedback::Dislike { track_id: "42".into(), played_seconds: 12.34 }.to_event(None);
+        assert_eq!(dislike.r#type.as_deref(), Some("dislike"));
+        assert_eq!(dislike.track_id.as_deref(), Some("42"));
+        assert_eq!(dislike.total_played_seconds, Some(12.3));
+
+        let unlike = WaveFeedback::Unlike { track_id: "42".into() }.to_event(None);
+        assert_eq!(unlike.r#type.as_deref(), Some("unlike"));
+        assert_eq!(unlike.track_id.as_deref(), Some("42"));
+        assert_eq!(unlike.total_played_seconds, None);
+
+        let finished = WaveFeedback::TrackFinished { track_id: "99".into(), played_seconds: -1.0 }.to_event(None);
+        assert_eq!(finished.total_played_seconds, Some(0.0));
     }
 }

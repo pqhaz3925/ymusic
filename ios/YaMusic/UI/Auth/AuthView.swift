@@ -6,7 +6,6 @@ struct AuthView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var flow = OAuthFlow()
     @State private var pastedToken = ""
     @State private var showPaste = false
     @State private var submitted = false
@@ -19,9 +18,6 @@ struct AuthView: View {
                 VStack(spacing: 24) {
                     header
                     primaryButton
-                    if let error = flow.errorMessage {
-                        errorBanner(error)
-                    }
                     pasteSection
                     footnote
                 }
@@ -37,7 +33,6 @@ struct AuthView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
-                        flow.cancel()
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
@@ -50,9 +45,6 @@ struct AuthView: View {
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $showWebView) {
             webViewSheet
-        }
-        .onChange(of: flow.mode) { _, new in
-            if new == .webView { showWebView = true }
         }
     }
 
@@ -88,16 +80,10 @@ struct AuthView: View {
 
     private var primaryButton: some View {
         Button {
-            flow.start { token in
-                complete(with: token)
-            }
+            showWebView = true
         } label: {
             HStack(spacing: 10) {
-                if flow.isLoading {
-                    ProgressView().tint(.black)
-                } else {
-                    Image(systemName: "person.badge.key.fill")
-                }
+                Image(systemName: "person.badge.key.fill")
                 Text("Войти через Яндекс")
                     .fontWeight(.semibold)
             }
@@ -108,18 +94,8 @@ struct AuthView: View {
         .tint(Theme.accent)
         .controlSize(.large)
         .foregroundStyle(.black)
-        .disabled(flow.isLoading)
         .accessibilityHint("Откроет страницу Яндекса для получения токена")
         .glassEffectID("primary", in: glass)
-    }
-
-    private func errorBanner(_ text: String) -> some View {
-        Label(text, systemImage: "exclamationmark.triangle.fill")
-            .font(.footnote)
-            .foregroundStyle(.orange)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .glassEffect(.regular.tint(.orange.opacity(0.2)), in: .rect(cornerRadius: Theme.cornerRadius))
     }
 
     private var pasteSection: some View {
@@ -219,7 +195,6 @@ struct AuthView: View {
 
     private func complete(with token: String) {
         app.signIn(token: token)
-        flow.cancel()
         dismiss()
     }
 }

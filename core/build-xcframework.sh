@@ -14,6 +14,14 @@ trap 'rm -rf "$TMP"' EXIT
 export IPHONEOS_DEPLOYMENT_TARGET=26.0
 export MACOSX_DEPLOYMENT_TARGET=26.0
 
+# Askama computes paths relative to Cargo's source tree. Resolve symlinked caches first.
+if [[ -d "${CARGO_HOME:-$HOME/.cargo}" ]]; then
+  export CARGO_HOME="$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)"
+fi
+# On macOS, stripping host proc-macro dylibs can break dyld's LINKEDIT alignment.
+# Keep the release profile for the app's static libraries.
+export CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP="${CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP:-none}"
+
 # 1. Static libs for device and simulator
 cargo build --release --lib --target aarch64-apple-ios
 cargo build --release --lib --target aarch64-apple-ios-sim

@@ -587,9 +587,16 @@ public protocol YmClientProtocol: AnyObject, Sendable {
     /**
      * Report a listen to the service (`/play-audio`) so history and recommendations follow.
      */
-    func reportPlay(trackId: String, albumId: String?, durationSeconds: Double, playedSeconds: Double, fromCache: Bool) async throws 
+    func reportPlay(trackId: String, albumId: String?, durationSeconds: Double, playedSeconds: Double, endPositionSeconds: Double, fromCache: Bool, playId: String, timestamp: String?, from: String) async throws 
+    
+    /**
+     * Drop pooled HTTP connections after a network switch or wake from sleep.
+     */
+    func resetConnections() 
     
     func search(query: String) async throws  -> FfiSearch
+    
+    func setDisliked(trackId: String, disliked: Bool) async throws 
     
     func setLiked(trackId: String, liked: Bool) async throws 
     
@@ -611,14 +618,15 @@ public protocol YmClientProtocol: AnyObject, Sendable {
     func tracksOf(kind: String, id: String) async throws  -> [FfiTrack]
     
     /**
-     * `kind`: radioStarted | trackStarted | trackFinished | skip | like | dislike.
+     * The caller retains the original event time, session and batch across offline retries.
      */
-    func waveFeedback(stationId: String, trackId: String?, kind: String, playedSeconds: Double) async throws 
+    func waveFeedback(sessionId: String, batchId: String?, trackId: String, kind: String, playedSeconds: Double, timestamp: String) async throws 
     
     /**
-     * Next batch for a station. Creates (and caches) a rotor session on first use.
+     * Pass the previous session id to refill. A new play always starts with None.
+     * No station-wide mutable state: a late response can never replace a newer session.
      */
-    func waveTracks(stationId: String, queue: [String]) async throws  -> [FfiTrack]
+    func waveTracks(stationId: String, queue: [String], sessionId: String?) async throws  -> FfiWaveBatch
     
 }
 open class YmClient: YmClientProtocol, @unchecked Sendable {
@@ -785,12 +793,12 @@ open func myPlaylists()async throws  -> [FfiPlaylist]  {
     /**
      * Report a listen to the service (`/play-audio`) so history and recommendations follow.
      */
-open func reportPlay(trackId: String, albumId: String?, durationSeconds: Double, playedSeconds: Double, fromCache: Bool)async throws   {
+open func reportPlay(trackId: String, albumId: String?, durationSeconds: Double, playedSeconds: Double, endPositionSeconds: Double, fromCache: Bool, playId: String, timestamp: String?, from: String)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_ymusic_core_fn_method_ymclient_report_play(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(trackId),FfiConverterOptionString.lower(albumId),FfiConverterDouble.lower(durationSeconds),FfiConverterDouble.lower(playedSeconds),FfiConverterBool.lower(fromCache)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(trackId),FfiConverterOptionString.lower(albumId),FfiConverterDouble.lower(durationSeconds),FfiConverterDouble.lower(playedSeconds),FfiConverterDouble.lower(endPositionSeconds),FfiConverterBool.lower(fromCache),FfiConverterString.lower(playId),FfiConverterOptionString.lower(timestamp),FfiConverterString.lower(from)
                 )
             },
             pollFunc: ffi_ymusic_core_rust_future_poll_void,
@@ -799,6 +807,17 @@ open func reportPlay(trackId: String, albumId: String?, durationSeconds: Double,
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeFfiError_lift
         )
+}
+    
+    /**
+     * Drop pooled HTTP connections after a network switch or wake from sleep.
+     */
+open func resetConnections()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ymusic_core_fn_method_ymclient_reset_connections(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
 open func search(query: String)async throws  -> FfiSearch  {
@@ -813,6 +832,22 @@ open func search(query: String)async throws  -> FfiSearch  {
             completeFunc: ffi_ymusic_core_rust_future_complete_rust_buffer,
             freeFunc: ffi_ymusic_core_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeFfiSearch_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+    
+open func setDisliked(trackId: String, disliked: Bool)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_ymusic_core_fn_method_ymclient_set_disliked(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(trackId),FfiConverterBool.lower(disliked)
+                )
+            },
+            pollFunc: ffi_ymusic_core_rust_future_poll_void,
+            completeFunc: ffi_ymusic_core_rust_future_complete_void,
+            freeFunc: ffi_ymusic_core_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -879,14 +914,14 @@ open func tracksOf(kind: String, id: String)async throws  -> [FfiTrack]  {
 }
     
     /**
-     * `kind`: radioStarted | trackStarted | trackFinished | skip | like | dislike.
+     * The caller retains the original event time, session and batch across offline retries.
      */
-open func waveFeedback(stationId: String, trackId: String?, kind: String, playedSeconds: Double)async throws   {
+open func waveFeedback(sessionId: String, batchId: String?, trackId: String, kind: String, playedSeconds: Double, timestamp: String)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_ymusic_core_fn_method_ymclient_wave_feedback(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(stationId),FfiConverterOptionString.lower(trackId),FfiConverterString.lower(kind),FfiConverterDouble.lower(playedSeconds)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(sessionId),FfiConverterOptionString.lower(batchId),FfiConverterString.lower(trackId),FfiConverterString.lower(kind),FfiConverterDouble.lower(playedSeconds),FfiConverterString.lower(timestamp)
                 )
             },
             pollFunc: ffi_ymusic_core_rust_future_poll_void,
@@ -898,20 +933,21 @@ open func waveFeedback(stationId: String, trackId: String?, kind: String, played
 }
     
     /**
-     * Next batch for a station. Creates (and caches) a rotor session on first use.
+     * Pass the previous session id to refill. A new play always starts with None.
+     * No station-wide mutable state: a late response can never replace a newer session.
      */
-open func waveTracks(stationId: String, queue: [String])async throws  -> [FfiTrack]  {
+open func waveTracks(stationId: String, queue: [String], sessionId: String?)async throws  -> FfiWaveBatch  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_ymusic_core_fn_method_ymclient_wave_tracks(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(stationId),FfiConverterSequenceString.lower(queue)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(stationId),FfiConverterSequenceString.lower(queue),FfiConverterOptionString.lower(sessionId)
                 )
             },
             pollFunc: ffi_ymusic_core_rust_future_poll_rust_buffer,
             completeFunc: ffi_ymusic_core_rust_future_complete_rust_buffer,
             freeFunc: ffi_ymusic_core_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceTypeFfiTrack.lift,
+            liftFunc: FfiConverterTypeFfiWaveBatch_lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -1784,6 +1820,68 @@ public func FfiConverterTypeFfiTrack_lower(_ value: FfiTrack) -> RustBuffer {
 }
 
 
+/**
+ * A track occurrence belongs to the radio session and batch that produced it.
+ * Ownership stays with the caller, including after switching or restarting a station.
+ */
+public struct FfiWaveBatch: Equatable, Hashable {
+    public var sessionId: String
+    public var batchId: String?
+    public var tracks: [FfiTrack]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: String, batchId: String?, tracks: [FfiTrack]) {
+        self.sessionId = sessionId
+        self.batchId = batchId
+        self.tracks = tracks
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiWaveBatch: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiWaveBatch: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiWaveBatch {
+        return
+            try FfiWaveBatch(
+                sessionId: FfiConverterString.read(from: &buf), 
+                batchId: FfiConverterOptionString.read(from: &buf), 
+                tracks: FfiConverterSequenceTypeFfiTrack.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiWaveBatch, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.sessionId, into: &buf)
+        FfiConverterOptionString.write(value.batchId, into: &buf)
+        FfiConverterSequenceTypeFfiTrack.write(value.tracks, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiWaveBatch_lift(_ buf: RustBuffer) throws -> FfiWaveBatch {
+    return try FfiConverterTypeFfiWaveBatch.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiWaveBatch_lower(_ value: FfiWaveBatch) -> RustBuffer {
+    return FfiConverterTypeFfiWaveBatch.lower(value)
+}
+
+
 public struct FfiWaveSeed: Equatable, Hashable {
     public var id: String
     public var title: String
@@ -2462,10 +2560,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ymusic_core_checksum_method_ymclient_my_playlists() != 13244) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_ymusic_core_checksum_method_ymclient_report_play() != 26459) {
+    if (uniffi_ymusic_core_checksum_method_ymclient_report_play() != 230) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ymusic_core_checksum_method_ymclient_reset_connections() != 18644) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ymusic_core_checksum_method_ymclient_search() != 25025) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ymusic_core_checksum_method_ymclient_set_disliked() != 55576) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ymusic_core_checksum_method_ymclient_set_liked() != 20509) {
@@ -2477,10 +2581,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ymusic_core_checksum_method_ymclient_tracks_of() != 12727) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_ymusic_core_checksum_method_ymclient_wave_feedback() != 64872) {
+    if (uniffi_ymusic_core_checksum_method_ymclient_wave_feedback() != 43575) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_ymusic_core_checksum_method_ymclient_wave_tracks() != 58160) {
+    if (uniffi_ymusic_core_checksum_method_ymclient_wave_tracks() != 8811) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ymusic_core_checksum_constructor_ymclient_new() != 40276) {

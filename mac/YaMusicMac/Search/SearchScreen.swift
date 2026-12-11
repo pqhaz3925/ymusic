@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Results for the toolbar search field: tracks, then albums / artists / playlists shelves.
+/// The best match determines which section leads the toolbar search results.
 struct SearchScreen: View {
     let query: String
 
@@ -29,29 +29,63 @@ struct SearchScreen: View {
     }
 
     private func content(_ r: SearchResults) -> some View {
-        ScrollView {
+        let bestTrack: Track? = if case .track(let t) = r.best { t } else { nil }
+        let tracks = Array(Self.bestFirst(r.tracks, bestTrack).prefix(12))
+        return ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                if !r.tracks.isEmpty {
+                // The API's best match decides what leads: an artist / album / playlist shelf
+                // goes above the tracks (with the match first in it), a track tops the list.
+                if let lead = Self.leadingShelf(r) { shelf(lead, r) }
+                if !tracks.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Треки").font(.title2.bold()).padding(.horizontal, Layout.gutter)
                         VStack(spacing: 0) {
-                            ForEach(Array(r.tracks.prefix(12).enumerated()), id: \.offset) { i, t in
-                                CompactTrackRow(track: t, index: i, all: Array(r.tracks.prefix(12)))
+                            ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
+                                CompactTrackRow(track: t, index: i, all: tracks)
                             }
                         }
                         .padding(.horizontal, Layout.gutter - 8)
                     }
                 }
-                if !r.artists.isEmpty { CoverShelf(title: "Исполнители", items: r.artists.map(ShelfItem.artist)) }
-                if !r.albums.isEmpty { CoverShelf(title: "Альбомы", items: r.albums.map(ShelfItem.album)) }
-                if !r.playlists.isEmpty { CoverShelf(title: "Плейлисты", items: r.playlists.map(ShelfItem.playlist)) }
+                ForEach(ShelfKind.allCases.filter { $0 != Self.leadingShelf(r) }, id: \.self) { shelf($0, r) }
             }
             .padding(.vertical, 20)
         }
     }
 
+    private enum ShelfKind: CaseIterable { case artists, albums, playlists }
+
+    @ViewBuilder
+    private func shelf(_ kind: ShelfKind, _ r: SearchResults) -> some View {
+        let (title, found): (String, [ShelfItem]) = switch kind {
+        case .artists: ("Исполнители", r.artists.map(ShelfItem.artist))
+        case .albums: ("Альбомы", r.albums.map(ShelfItem.album))
+        case .playlists: ("Плейлисты", r.playlists.map(ShelfItem.playlist))
+        }
+        let best = r.best.flatMap { Self.kind(of: $0) == kind ? $0 : nil }
+        let items = Self.bestFirst(found, best)
+        if !items.isEmpty { CoverShelf(title: title, items: items) }
+    }
+
+    private static func kind(of item: ShelfItem) -> ShelfKind? {
+        switch item {
+        case .artist: .artists
+        case .album: .albums
+        case .playlist: .playlists
+        case .track: nil
+        }
+    }
+
+    private static func leadingShelf(_ r: SearchResults) -> ShelfKind? { r.best.flatMap(kind(of:)) }
+
+    /// `list` with `best` moved (or added) to the front.
+    private static func bestFirst<T: Identifiable>(_ list: [T], _ best: T?) -> [T] {
+        guard let best, list.first?.id != best.id else { return list }
+        return [best] + list.filter { $0.id != best.id }
+    }
+
     private func isEmpty(_ r: SearchResults) -> Bool {
-        r.tracks.isEmpty && r.albums.isEmpty && r.artists.isEmpty && r.playlists.isEmpty
+        r.best == nil && r.tracks.isEmpty && r.albums.isEmpty && r.artists.isEmpty && r.playlists.isEmpty
     }
 
     private func search() async {

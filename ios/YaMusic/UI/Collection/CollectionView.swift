@@ -53,6 +53,7 @@ struct CollectionView: View {
         .navigationDestination(for: CollectionRoute.self) { CollectionGridView(route: $0) }
         .refreshable { await load(force: true) }
         .task { await load() }
+        .onChange(of: app.isSignedIn) { Task { await load(force: true) } }
         .onChange(of: app.likedIds.count) {
             // AppModel keeps the cached liked list in step with likes made anywhere.
             if let cached = app.library.cached(.liked) { liked = cached }

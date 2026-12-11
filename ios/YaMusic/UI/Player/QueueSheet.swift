@@ -41,7 +41,7 @@ struct QueueSheet: View {
     private func row(_ track: Track, index: Int) -> some View {
         let isCurrent = index == player.index
         return Button {
-            player.play(player.queue, startAt: index)
+            player.select(index: index)
         } label: {
             HStack(spacing: 12) {
                 CoverImage(url: track.coverURL(100), cornerRadius: 8)

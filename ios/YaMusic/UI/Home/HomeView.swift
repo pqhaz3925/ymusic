@@ -85,6 +85,7 @@ struct HomeView: View {
         .navigationDestination(for: Destination.self) { DestinationView(destination: $0) }
         .refreshable { await refresh() }
         .task(id: app.isOffline) { await appeared() }
+        .onChange(of: app.isSignedIn) { Task { await refresh() } }
     }
 
     // MARK: - Content
