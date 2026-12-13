@@ -3,14 +3,17 @@ import SwiftUI
 /// ⌘, window: quality, wave animation, cache, account.
 struct SettingsScreen: View {
     @Environment(AppModel.self) private var app
+    @Environment(OtherAudioMonitor.self) private var otherAudio
     @Environment(AppSettings.self) private var settings
     @Environment(TrackStore.self) private var store
     @Environment(\.openWindow) private var openWindow
 
+    @AppStorage(WindowState.autoHideControlsKey) private var autoHideControls = false
     @State private var clearing = false
 
     var body: some View {
         @Bindable var settings = settings
+        @Bindable var otherAudio = otherAudio
         Form {
             Section("Воспроизведение") {
                 // One choice on the Mac: also used on a tethered (expensive) link.
@@ -31,6 +34,10 @@ struct SettingsScreen: View {
                     Text("Временно понижать качество, если сеть не успевает")
                 }
                 .onChange(of: settings.adaptiveQuality) { app.quality.reset() }
+                Toggle(isOn: $otherAudio.enabled) {
+                    Text("Пауза при звуке в других приложениях")
+                    Text("Когда звук закончится, музыка продолжит играть. Короткие сигналы пропускаются.")
+                }
             }
 
             Section("Моя волна") {
@@ -38,6 +45,10 @@ struct SettingsScreen: View {
                     ForEach(WaveMotion.allCases) { m in
                         Text(m.title).tag(m)
                     }
+                }
+                Picker("Панель визуализатора", selection: $autoHideControls) {
+                    Text("Всегда видна").tag(false)
+                    Text("При движении мыши").tag(true)
                 }
             }
 

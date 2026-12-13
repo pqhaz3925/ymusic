@@ -172,6 +172,7 @@ final class Player {
     #if os(macOS)
     @ObservationIgnored private var routeRecoveryTask: Task<Void, Never>?
     @ObservationIgnored private var needsMacRebind = false
+    @ObservationIgnored private var pausedForOtherAudio = false
     #endif
 
     init(service: any MusicService, store: TrackStore, quality: QualityController,
@@ -219,6 +220,7 @@ final class Player {
         notice = nil
         resumeAfterInterruption = false
         #if os(macOS)
+        pausedForOtherAudio = false
         routeRecoveryTask?.cancel()
         routeRecoveryTask = nil
         #endif
@@ -393,7 +395,24 @@ final class Player {
 
     // MARK: Transport
 
+    #if os(macOS)
+    /// Only undo our own pause. Even a second pause from a media key cancels the resume.
+    func otherAudioChanged(_ active: Bool) {
+        if active {
+            guard isPlaying else { return }
+            pause()
+            pausedForOtherAudio = true
+        } else if pausedForOtherAudio {
+            pausedForOtherAudio = false
+            if !idle && !isPlaying { resume() }
+        }
+    }
+    #endif
+
     func pause() {
+        #if os(macOS)
+        pausedForOtherAudio = false
+        #endif
         pauseNudgeTask?.cancel(); pauseNudgeTask = nil
         avPlayer.pause()
         // Parked offline: a pause means "don't start by yourself when the network is back".
@@ -407,6 +426,9 @@ final class Player {
     }
 
     func resume() {
+        #if os(macOS)
+        pausedForOtherAudio = false
+        #endif
         if idle {
             // Nothing loaded (queue finished, or parked offline): start over.
             if current != nil { start() } else if let station = waveStationId { playWave(station) }

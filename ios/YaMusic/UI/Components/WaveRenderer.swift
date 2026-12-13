@@ -23,6 +23,8 @@ struct WaveConfig: Equatable {
     /// Global coordinates, `nil` = no finger.
     var touch: CGPoint?
     var dim: Float = 1
+    /// Shift both the wave and its falloff by this fraction of the drawable height.
+    var verticalOffset: Float = 0
 }
 
 // MARK: - Shared GPU objects
@@ -62,7 +64,7 @@ final class WaveMetal {
 ///   instead of native 3× Retina, keeping fragment cost low while keeping sheet edges crisp;
 ///   Core Animation upscales it.
 /// - Frames come from a `CADisplayLink`: 60 Hz while music plays (20 Hz idle on phone, 30 Hz on
-///   Mac; half that in eco mode / Low Power Mode / when the device is warm).
+///   Mac; half that in eco mode / Low Power Mode). A warm Mac trades resolution for cadence.
 /// - The link only exists while the view is visible, the app is active and motion is allowed.
 ///   Otherwise a single still frame is drawn and nothing runs at all. When playback stops the
 ///   picture is given a moment to come to rest first, so it never freezes mid-beat.
@@ -75,7 +77,8 @@ final class WaveLayerView: WavePlatformView {
         didSet {
             guard config != oldValue else { return }
             applyTouch()
-            if config.palette != oldValue.palette || config.dim != oldValue.dim || config.isPlaying != oldValue.isPlaying {
+            if config.palette != oldValue.palette || config.dim != oldValue.dim
+                || config.verticalOffset != oldValue.verticalOffset || config.isPlaying != oldValue.isPlaying {
                 needsStill = true
             }
             refresh()
@@ -122,7 +125,13 @@ final class WaveLayerView: WavePlatformView {
         l.pixelFormat = .bgra8Unorm
         l.framebufferOnly = true
         l.isOpaque = true
+        #if canImport(UIKit)
         l.maximumDrawableCount = 2
+        #else
+        // Leave a drawable available while the compositor still holds the previous frame
+        // during a window transition or a late refresh.
+        l.maximumDrawableCount = 3
+        #endif
         l.contentsGravity = .resize
         l.magnificationFilter = .linear
         l.backgroundColor = CGColor(gray: 0, alpha: 1)
@@ -143,7 +152,12 @@ final class WaveLayerView: WavePlatformView {
         on(NSApplication.didHideNotification) { $0.appActive = false; $0.refresh() }
         on(NSApplication.didUnhideNotification) { $0.appActive = true; $0.refresh() }
         #endif
-        on(ProcessInfo.thermalStateDidChangeNotification) { $0.refresh() }
+        on(ProcessInfo.thermalStateDidChangeNotification) {
+            #if os(macOS)
+            $0.resizeDrawable()
+            #endif
+            $0.refresh()
+        }
         on(.NSProcessInfoPowerStateDidChange) { $0.refresh() }
     }
 
@@ -189,7 +203,8 @@ final class WaveLayerView: WavePlatformView {
         #if canImport(UIKit)
         let w = min(max(bounds.width, 64), 512)
         #else
-        let w = min(max(bounds.width, 64), 1600)
+        let limit: CGFloat = ProcessInfo.processInfo.thermalState == .fair ? 1280 : 1600
+        let w = min(max(bounds.width, 64), limit)
         #endif
         let size = CGSize(width: w.rounded(), height: max(1, (w * bounds.height / bounds.width).rounded()))
         if l.drawableSize != size {
@@ -206,8 +221,10 @@ final class WaveLayerView: WavePlatformView {
     }
 
     private var throttled: Bool {
-        config.motion == .eco || ProcessInfo.processInfo.isLowPowerModeEnabled
-            || ProcessInfo.processInfo.thermalState == .fair
+        #if canImport(UIKit)
+        if ProcessInfo.processInfo.thermalState == .fair { return true }
+        #endif
+        return config.motion == .eco || ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 
     /// On screen, and neither the user nor the device objects to motion.
@@ -261,7 +278,12 @@ final class WaveLayerView: WavePlatformView {
             link = l
             lastTimestamp = 0
         }
-        link?.preferredFrameRateRange = CAFrameRateRange(minimum: min(fps, 10), maximum: fps, preferred: fps)
+        #if canImport(UIKit)
+        let minimum = min(fps, 10)
+        #else
+        let minimum = fps
+        #endif
+        link?.preferredFrameRateRange = CAFrameRateRange(minimum: minimum, maximum: fps, preferred: fps)
     }
 
     private func stopLink() {
@@ -332,6 +354,7 @@ final class WaveLayerView: WavePlatformView {
         u.view = SIMD4(Float(size.width), Float(size.height),
                        Float(smoother.touchPoint.x) * sx, Float(smoother.touchPoint.y) * sy)
         u.misc.x = config.dim
+        u.framing.x = config.verticalOffset
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture

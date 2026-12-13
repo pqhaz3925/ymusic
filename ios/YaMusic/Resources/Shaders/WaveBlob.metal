@@ -39,6 +39,7 @@ struct WaveUniforms {
     float4 view;       // xy = drawable size in px, zw = touch in px
     float4 clocks;     // x = time, y = flow, z = touchAmt, w = intensity
     float4 misc;       // x = dim, y = beatCos, z = heft, w = close follow-up accent
+    float4 framing;    // x = vertical offset as a fraction of height
 };
 
 struct WaveVertexOut {
@@ -225,8 +226,9 @@ fragment half4 waveFragment(WaveVertexOut in [[stage_in]], constant WaveUniforms
     float2 position = in.position.xy;
     float2 size = max(u.view.xy, float2(1.0));
     float aspect = size.x / size.y;
-    float yN = position.y / size.y;
     float2 uv = position / size.y;
+    uv.y -= u.framing.x;
+    float yN = uv.y;
     float2 centre = float2(aspect * 0.5, 0.35);
 
     float bass = u.bands.x;

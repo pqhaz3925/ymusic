@@ -20,6 +20,10 @@ My Wave takes its colours from the cover art. Bass pushes the paint forward, sha
 
 ## Mac
 
+Music pauses after about a second of audio from another app and resumes when that output stops. A manual pause stays in effect. The app watches output activity without recording audio. It filters out short sounds and system notifications, although longer alerts and silent active streams can still trigger a pause. You can turn this off in playback settings.
+
+Play any track and press **⌘T** or click the expand button on the right of the player to open My Wave full screen. The controls stay visible by default. In My Wave settings, choose «При движении мыши» to hide them after three seconds of inactivity during playback. Move the pointer to show them again. Press Space to pause or resume and **Esc** to exit.
+
 ![My Wave and the mix shortcuts in the Mac app](docs/screens/mac.jpg)
 
 ## iPhone

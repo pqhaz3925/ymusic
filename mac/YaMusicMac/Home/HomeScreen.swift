@@ -81,12 +81,7 @@ struct HomeHero: View {
     static let titleCenter: CGFloat = 140
 
     @Environment(Player.self) private var player
-    @Environment(AppSettings.self) private var settings
     @Environment(WindowState.self) private var window
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Wave colours taken from the current cover (the renderer cross-fades between palettes).
-    @State private var palette: [Color] = []
 
     private var isCurrentWave: Bool { player.waveStationId == wave.id }
     private var isPlaying: Bool { isCurrentWave && player.isPlaying }
@@ -125,22 +120,11 @@ struct HomeHero: View {
         }
         .padding(.top, Self.titleCenter - 32)
         .frame(maxWidth: .infinity)
-        .task(id: player.current?.coverURL(200)) {
-            guard let url = player.current?.coverURL(200) else { palette = []; return }
-            let colors = await CoverPalette.colors(for: url)
-            if !Task.isCancelled { palette = colors ?? [] }
-        }
         .background(alignment: .top) {
             // The shader puts the cloud's core at 34% of the layer: size the layer so the core
             // sits behind the title, starting under the toolbar; clip at the hero's bottom.
             let blobHeight = (Self.titleCenter + topInset) / 0.34
-            WaveBackdrop(isPlaying: player.isPlaying,
-                         active: heroVisible && window.visible,
-                         motion: settings.waveMotion,
-                         reduceMotion: reduceMotion,
-                         spectrum: player.spectrumSource,
-                         colors: palette)
-                .equatable()
+            WaveBackdrop(active: heroVisible && window.visible && !window.visualizerVisible)
                 .frame(height: blobHeight)
                 .frame(height: HomeScreen.heroHeight + topInset, alignment: .top)
                 .clipped()

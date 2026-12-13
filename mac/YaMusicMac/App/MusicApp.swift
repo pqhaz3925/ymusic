@@ -5,6 +5,7 @@ import SwiftUI
 struct MusicApp: App {
     @State private var app: AppModel
     @State private var window = WindowState()
+    private let otherAudio: OtherAudioMonitor
 
     init() {
         // Covers are small and re-requested while scrolling long lists: keep them around.
@@ -18,6 +19,7 @@ struct MusicApp: App {
         DebugControl.install(app: app)
         #endif
         _app = State(initialValue: app)
+        otherAudio = OtherAudioMonitor { [weak player = app.player] in player?.otherAudioChanged($0) }
         SpaceKey.install(player: app.player)
     }
 
@@ -35,10 +37,11 @@ struct MusicApp: App {
         }
         .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
-        .commands { PlaybackCommands(app: app) }
+        .commands { PlaybackCommands(app: app, window: window) }
 
         Settings {
             SettingsScreen()
+                .environment(otherAudio)
                 .environment(app)
                 .environment(app.settings)
                 .environment(app.store)
@@ -48,16 +51,10 @@ struct MusicApp: App {
     }
 }
 
-/// Whether the main window can be seen at all (not minimised / fully covered / hidden).
-/// Only the wave backdrop reads it.
-@Observable
-final class WindowState {
-    var visible = true
-}
-
 /// «Воспроизведение» menu.
 struct PlaybackCommands: Commands {
     let app: AppModel
+    let window: WindowState
 
     var body: some Commands {
         CommandMenu("Воспроизведение") {
@@ -82,6 +79,10 @@ struct PlaybackCommands: Commands {
                 Text("Один трек").tag(Player.RepeatMode.one)
             }
             Divider()
+            Button("Визуализатор") {
+                window.toggleVisualizer(app: app)
+            }
+            .keyboardShortcut("t", modifiers: .command)
             Button("Моя волна") { app.player.playWave(HomeScreen.myWave.id) }
                 .keyboardShortcut("0", modifiers: .command)
                 .disabled(!app.isSignedIn)

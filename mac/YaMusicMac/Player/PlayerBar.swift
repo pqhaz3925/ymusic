@@ -142,6 +142,8 @@ private struct Scrubber: View {
 
 /// Quality badge, buffering, notices.
 private struct StreamInfo: View {
+    @Environment(AppModel.self) private var app
+    @Environment(WindowState.self) private var window
     @Environment(Player.self) private var player
 
     var body: some View {
@@ -165,6 +167,14 @@ private struct StreamInfo: View {
                     .overlay(Capsule().strokeBorder(q == .lossless ? Theme.accent.opacity(0.7) : Color.secondary.opacity(0.5)))
                     .help(detail(q))
             }
+            Button { window.toggleVisualizer(app: app) } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .help("Открыть визуализатор (⌘T)")
+            .accessibilityLabel("Открыть визуализатор")
+            .disabled(player.current == nil)
         }
     }
 

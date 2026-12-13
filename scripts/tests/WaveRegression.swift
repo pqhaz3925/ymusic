@@ -84,6 +84,36 @@ extension Player {
         precondition(current != nil && waveStationId == station)
     }
 
+    func exerciseOtherAudio() {
+        let tracks = [Track(id: "one", title: ""), Track(id: "two", title: "")]
+        play(tracks)
+        otherAudioChanged(true)
+        precondition(!isPlaying)
+        otherAudioChanged(false)
+        precondition(isPlaying && index == 0)
+        pause()
+        otherAudioChanged(true)
+        otherAudioChanged(false)
+        precondition(!isPlaying)
+        resume()
+        otherAudioChanged(true)
+        pause()
+        otherAudioChanged(false)
+        precondition(!isPlaying)
+        resume()
+        otherAudioChanged(true)
+        next()
+        pause()
+        otherAudioChanged(false)
+        precondition(!isPlaying && index == 1)
+        resume()
+        otherAudioChanged(true)
+        resetForAccountChange()
+        otherAudioChanged(false)
+        precondition(!isPlaying && current == nil)
+        print("PASS other audio resumes only its own pause and respects manual input and account changes")
+    }
+
     func exercise(_ radio: Radio) async {
         await open("A")
         session = current // Simulate that audio started.
@@ -200,6 +230,7 @@ extension Player {
         let dirs = AudioDirectories(support: root, cache: root.appendingPathComponent("Cache"))
         let store = TrackStore(service: radio, settings: settings, network: network, quality: quality, directories: dirs)
         let player = Player(service: radio, store: store, quality: quality, network: network, settings: settings)
+        player.exerciseOtherAudio()
         await player.exercise(radio)
     }
 }
