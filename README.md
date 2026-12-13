@@ -20,11 +20,22 @@ My Wave takes its colours from the cover art. Bass pushes the paint forward, sha
 
 ## Mac
 
-Music pauses after about a second of audio from another app and resumes when that output stops. A manual pause stays in effect. The app watches output activity without recording audio. It filters out short sounds and system notifications, although longer alerts and silent active streams can still trigger a pause. You can turn this off in playback settings.
+**Press ⌘T** to open My Wave full screen. It works with any track, including music from your own playlists. Press Space to pause or resume and Esc to return to the main window.
 
-Play any track and press **⌘T** or click the expand button on the right of the player to open My Wave full screen. The controls stay visible by default. In My Wave settings, choose «При движении мыши» to hide them after three seconds of inactivity during playback. Move the pointer to show them again. Press Space to pause or resume and **Esc** to exit.
+![Full-screen My Wave with cover art, track information and playback controls](docs/screens/mac-visualizer.webp)
 
-![My Wave and the mix shortcuts in the Mac app](docs/screens/mac.jpg)
+[Watch the silent Mac recording, 15 seconds](https://github.com/pqhaz3925/ymusic/releases/download/2026.12.14/my-wave-mac.mp4) · [See another cover palette](docs/screens/mac-visualizer-blue.webp)
+
+**Playback controls** stay visible by default. In Settings → «Моя волна» → «Панель визуализатора», choose «При движении мыши» to hide them after three seconds of inactivity. Move the pointer to bring them back. They stay visible while paused.
+
+**Auto-pause** lets you listen to a voice message or start a video in another app. Music pauses after about a second and resumes from the same position when the other audio stops. A manual pause stays in effect.
+
+The player monitors output activity without recording audio. It filters out short sounds and system notifications. Longer alerts and silent active streams can still trigger a pause. You can turn auto-pause off in playback settings.
+
+<p align="center">
+  <img src="docs/screens/mac.jpg" width="66%" alt="Home and mix shortcuts on Mac">
+  <img src="docs/screens/mac-settings.png" width="31%" alt="Settings for auto-pause, animation and visualiser controls">
+</p>
 
 ## iPhone
 

@@ -4,6 +4,15 @@
 
 ## English
 
+### [2026.12.14](https://github.com/pqhaz3925/ymusic/releases/tag/2026.12.14) · Full-screen My Wave on Mac
+
+- **Visualiser.** Press ⌘T or click the expand button in the player. The wave carries its motion and cover colours from Home into full screen. Press Space to pause or resume and Esc to exit.
+- **Player controls.** Cover art, track information and controls stay visible by default. You can set them to fade after three seconds without pointer movement.
+- **Frame pacing.** Full motion targets 60 fps. When the Mac gets warm, the player lowers the wave’s render resolution to maintain the frame rate.
+- **Auto-pause.** Music pauses for sustained audio from other apps and resumes when the last source stops. The player respects manual pauses, skips short sounds and monitors output activity without recording audio. You can disable this in playback settings.
+
+[Compare changes](https://github.com/pqhaz3925/ymusic/compare/2026.12.12...2026.12.14) · [Silent Mac recording, 15 seconds](https://github.com/pqhaz3925/ymusic/releases/download/2026.12.14/my-wave-mac.mp4)
+
 ### [2026.12.12](https://github.com/pqhaz3925/ymusic/releases/tag/2026.12.12) · My Wave in motion
 
 - **My Wave.** Cover colours flow through cloud-like folds. Bass moves the folds forward, the pigment follows with a slight delay and sharp percussion lights up the edges. A loud vocal pickup can prepare a transition, but the first heavy bass hit triggers the full reveal.
@@ -25,6 +34,15 @@
 - Published the Rust core, native iPhone and Mac clients, screenshots and build scripts.
 
 ## Русский
+
+### [2026.12.14](https://github.com/pqhaz3925/ymusic/releases/tag/2026.12.14) · Mac — «Моя волна» на весь экран
+
+- **Визуализатор.** Нажмите ⌘T или кнопку со стрелками справа в плеере. Волна переходит с главной на весь экран, сохраняя движение и цвета обложки. Пробел управляет воспроизведением, Esc закрывает визуализатор.
+- **Панель плеера.** Обложка, название трека и кнопки по умолчанию остаются на экране. В настройках можно включить скрытие через три секунды без движения мыши.
+- **Плавность.** В полном режиме Metal выводит до 60 кадров в секунду. При умеренном нагреве Mac плеер снижает разрешение волны, чтобы сохранить частоту кадров.
+- **Автопауза.** Музыка останавливается, когда в другом приложении звучит голосовое сообщение или видео, и продолжается после остановки последнего источника. Плеер учитывает ручную паузу, пропускает короткие сигналы и следит за активностью аудиовыходов без записи звука. Автопаузу можно отключить в настройках.
+
+[Все изменения](https://github.com/pqhaz3925/ymusic/compare/2026.12.12...2026.12.14) · [Запись с Mac без звука, 15 секунд](https://github.com/pqhaz3925/ymusic/releases/download/2026.12.14/my-wave-mac.mp4)
 
 ### [2026.12.12](https://github.com/pqhaz3925/ymusic/releases/tag/2026.12.12) · «Моя волна» в движении
 
