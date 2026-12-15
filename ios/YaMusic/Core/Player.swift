@@ -396,6 +396,9 @@ final class Player {
     // MARK: Transport
 
     #if os(macOS)
+    /// Keep the system-audio tap alive for an automatically paused track, not a manual pause.
+    var needsOtherAudioMonitor: Bool { isPlaying || pausedForOtherAudio }
+
     /// Only undo our own pause. Even a second pause from a media key cancels the resume.
     func otherAudioChanged(_ active: Bool) {
         if active {

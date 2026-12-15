@@ -36,7 +36,10 @@ struct SettingsScreen: View {
                 .onChange(of: settings.adaptiveQuality) { app.quality.reset() }
                 Toggle(isOn: $otherAudio.enabled) {
                     Text("Пауза при звуке в других приложениях")
-                    Text("Когда звук закончится, музыка продолжит играть. Короткие сигналы пропускаются.")
+                    Text("Требуется разрешение macOS на системный звук. Анализируется только громкость, звук не сохраняется.")
+                }
+                if let problem = otherAudio.problem {
+                    Text(problem).font(.callout).foregroundStyle(.secondary)
                 }
             }
 

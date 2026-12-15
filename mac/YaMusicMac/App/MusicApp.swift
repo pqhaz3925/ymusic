@@ -19,7 +19,9 @@ struct MusicApp: App {
         DebugControl.install(app: app)
         #endif
         _app = State(initialValue: app)
-        otherAudio = OtherAudioMonitor { [weak player = app.player] in player?.otherAudioChanged($0) }
+        otherAudio = OtherAudioMonitor(needsMonitoring: { [weak player = app.player] in
+            player?.needsOtherAudioMonitor == true
+        }) { [weak player = app.player] in player?.otherAudioChanged($0) }
         SpaceKey.install(player: app.player)
     }
 

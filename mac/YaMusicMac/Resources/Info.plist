@@ -26,6 +26,8 @@
 	<string>1</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.music</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Музыка анализирует громкость других приложений для автопаузы. Звук не записывается и не сохраняется.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string></string>
 </dict>
