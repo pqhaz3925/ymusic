@@ -30,7 +30,7 @@ My Wave takes its colours from the cover art. Bass pushes the paint forward, sha
 
 **Auto-pause** lets you listen to a voice message or start a video in another app. Music pauses after about a second and resumes from the same position when the other audio stops. A manual pause stays in effect.
 
-The player monitors output activity without recording audio. It filters out short sounds and system notifications. Longer alerts and silent active streams can still trigger a pause. You can turn auto-pause off in playback settings.
+Enable auto-pause in playback settings and grant macOS system audio access. A private Core Audio tap excludes yMusic and common system notification processes; it checks only sound levels while music is playing or automatically paused. No audio is saved. Brief sounds are filtered by duration; longer in-app alerts may still trigger a pause.
 
 <p align="center">
   <img src="docs/screens/mac.jpg" width="66%" alt="Home and mix shortcuts on Mac">

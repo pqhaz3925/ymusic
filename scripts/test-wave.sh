@@ -21,3 +21,10 @@ swiftc -swift-version 6 -default-isolation MainActor -parse-as-library -I "$tmp"
 swiftc -O scripts/tests/WaveMotionTests.swift "$core"/Audio/{SpectrumSource,PlayheadClock}.swift \
   ios/YaMusic/UI/Components/WaveDynamics.swift -o "$tmp/motion"
 "$tmp/motion"
+
+# Compile the production HAL monitor and run its deterministic state machine tests.
+swiftc -swift-version 6 -default-isolation MainActor -parse-as-library \
+  -enable-upcoming-feature NonisolatedNonsendingByDefault \
+  mac/YaMusicMac/Support/OtherAudio{Gate,Monitor,Tap}.swift \
+  scripts/tests/OtherAudioRegression.swift -o "$tmp/other-audio"
+"$tmp/other-audio"

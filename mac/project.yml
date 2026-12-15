@@ -76,6 +76,7 @@ targets:
         CFBundleLocalizations: [ru]
         LSApplicationCategoryType: public.app-category.music
         NSHumanReadableCopyright: ""
+        NSAudioCaptureUsageDescription: "Музыка анализирует громкость других приложений для автопаузы. Звук не записывается и не сохраняется."
 schemes:
   YaMusicMac:
     build:
