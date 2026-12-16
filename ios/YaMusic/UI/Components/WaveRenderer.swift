@@ -25,6 +25,7 @@ struct WaveConfig: Equatable {
     var dim: Float = 1
     /// Shift both the wave and its falloff by this fraction of the drawable height.
     var verticalOffset: Float = 0
+    var layeredFolds = false
 }
 
 // MARK: - Shared GPU objects
@@ -390,6 +391,8 @@ final class WaveLayerView: WavePlatformView {
             // Hold the collapsed frame until AppKit finishes closing the window.
             if u.framing.z == 0, transition?.to == 1 { transition = nil }
         }
+        // Match the home shader at the collapsed endpoint, including interrupted exits.
+        u.framing.w = config.layeredFolds ? 1 - u.framing.z : 0
         #endif
 
         let pass = MTLRenderPassDescriptor()

@@ -45,7 +45,7 @@ struct WaveBackdrop: View {
                    active: active,
                    motion: player.isPlaying ? settings.waveMotion : .still,
                    reduceMotion: reduceMotion,
-                   verticalOffset: verticalOffset)
+                   verticalOffset: verticalOffset, layeredFolds: visualizerSurface != nil)
     }
 }
 
