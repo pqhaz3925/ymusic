@@ -14,6 +14,7 @@ struct SettingsScreen: View {
     var body: some View {
         @Bindable var settings = settings
         @Bindable var otherAudio = otherAudio
+        @Bindable var route = MacAudioRoute.shared
         Form {
             Section("Воспроизведение") {
                 // One choice on the Mac: also used on a tethered (expensive) link.
@@ -34,6 +35,22 @@ struct SettingsScreen: View {
                     Text("Временно понижать качество, если сеть не успевает")
                 }
                 .onChange(of: settings.adaptiveQuality) { app.quality.reset() }
+                Toggle(isOn: $settings.gaplessPlayback) {
+                    Text("Без пауз между треками")
+                    Text("Если следующий трек успел загрузиться, плеер подготовит его заранее.")
+                }
+                .onChange(of: settings.gaplessPlayback) { app.player.refreshAudioPreferences() }
+                Toggle(isOn: $route.matchRate) {
+                    Text("Подбирать частоту ЦАП под трек")
+                    Text("Меняет частоту проводного выхода для всей системы. При переключении возможна пауза.")
+                }
+                .onChange(of: route.matchRate) { app.player.refreshAudioPreferences() }
+                if route.matchRate {
+                    Text(route.problem ?? (route.canMatch
+                        ? "С нового трека · " + route.deviceName
+                        : "Для текущего выхода переключение недоступно."))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Toggle(isOn: $otherAudio.enabled) {
                     Text("Пауза при звуке в других приложениях")
                     Text("Требуется разрешение macOS на системный звук. Анализируется только громкость, звук не сохраняется.")
@@ -42,6 +59,8 @@ struct SettingsScreen: View {
                     Text(problem).font(.callout).foregroundStyle(.secondary)
                 }
             }
+
+            DSPSettingsView()
 
             Section("Моя волна") {
                 Picker("Анимация фона", selection: $settings.waveMotion) {
@@ -56,6 +75,12 @@ struct SettingsScreen: View {
             }
 
             Section("Хранилище") {
+                if settings.streamQualityWiFi == .lossless {
+                    Toggle(isOn: $settings.upgradeCacheOnWiFi) {
+                        Text("Обновлять кэш до FLAC")
+                        Text("После восстановления связи скачивать в лучшем качестве до трёх последних треков, если сеть без ограничений.")
+                    }
+                }
                 LabeledContent("Кэш треков") {
                     HStack(spacing: 12) {
                         Text(Fmt.bytes(store.cacheBytes)).monospacedDigit()
@@ -85,7 +110,6 @@ struct SettingsScreen: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 510, height: 580)
     }
 }

@@ -1751,10 +1751,12 @@ public struct FfiTrack: Equatable, Hashable {
     public var coverUri: String?
     public var durationMs: Int64
     public var explicit: Bool
+    public var integratedLufs: Double?
+    public var truePeakDb: Double?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String, version: String?, artists: [FfiArtistRef], albumId: String?, coverUri: String?, durationMs: Int64, explicit: Bool) {
+    public init(id: String, title: String, version: String?, artists: [FfiArtistRef], albumId: String?, coverUri: String?, durationMs: Int64, explicit: Bool, integratedLufs: Double?, truePeakDb: Double?) {
         self.id = id
         self.title = title
         self.version = version
@@ -1763,6 +1765,8 @@ public struct FfiTrack: Equatable, Hashable {
         self.coverUri = coverUri
         self.durationMs = durationMs
         self.explicit = explicit
+        self.integratedLufs = integratedLufs
+        self.truePeakDb = truePeakDb
     }
 
     
@@ -1788,7 +1792,9 @@ public struct FfiConverterTypeFfiTrack: FfiConverterRustBuffer {
                 albumId: FfiConverterOptionString.read(from: &buf), 
                 coverUri: FfiConverterOptionString.read(from: &buf), 
                 durationMs: FfiConverterInt64.read(from: &buf), 
-                explicit: FfiConverterBool.read(from: &buf)
+                explicit: FfiConverterBool.read(from: &buf),
+                integratedLufs: FfiConverterOptionDouble.read(from: &buf),
+                truePeakDb: FfiConverterOptionDouble.read(from: &buf)
         )
     }
 
@@ -1801,6 +1807,8 @@ public struct FfiConverterTypeFfiTrack: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.coverUri, into: &buf)
         FfiConverterInt64.write(value.durationMs, into: &buf)
         FfiConverterBool.write(value.explicit, into: &buf)
+        FfiConverterOptionDouble.write(value.integratedLufs, into: &buf)
+        FfiConverterOptionDouble.write(value.truePeakDb, into: &buf)
     }
 }
 
@@ -2055,6 +2063,30 @@ fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
+    typealias SwiftType = Double?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterDouble.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterDouble.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

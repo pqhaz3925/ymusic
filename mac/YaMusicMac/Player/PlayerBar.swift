@@ -195,6 +195,7 @@ private struct StreamInfo: View {
     @Environment(AppModel.self) private var app
     @Environment(WindowState.self) private var window
     @Environment(Player.self) private var player
+    @State private var inspecting = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -207,15 +208,22 @@ private struct StreamInfo: View {
                     .foregroundStyle(.orange)
                     .help(notice)
             }
-            if let q = player.currentQuality {
-                Text(q.badge)
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(0.5)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .foregroundStyle(q == .lossless ? Theme.accent : .secondary)
-                    .overlay(Capsule().strokeBorder(q == .lossless ? Theme.accent.opacity(0.7) : Color.secondary.opacity(0.5)))
-                    .help(detail(q))
+            if let quality = player.currentQuality {
+                let flac = player.audioFormat?.codec == "FLAC"
+                Button { inspecting.toggle() } label: {
+                    Text(player.audioFormat?.badge ?? (quality == .lossless ? "…" : quality.badge))
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(flac ? Theme.accent : .secondary)
+                        .overlay(Capsule().strokeBorder(flac ? Theme.accent.opacity(0.7) : Color.secondary.opacity(0.5)))
+                }
+                .buttonStyle(.plain)
+                .help(detail(quality) + " · Нажмите для анализа звука")
+                .popover(isPresented: $inspecting, arrowEdge: .bottom) {
+                    AudioInspectionView().environment(player)
+                }
             }
             Button { window.toggleVisualizer(app: app) } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")

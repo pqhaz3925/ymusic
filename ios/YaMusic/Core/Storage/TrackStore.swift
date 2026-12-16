@@ -53,7 +53,24 @@ nonisolated enum TrackStoreError: LocalizedError {
 /// simply keeps the file being streamed.
 @Observable
 final class TrackStore {
-    var service: any MusicService
+    var service: any MusicService {
+        didSet {
+            #if os(macOS)
+            // A direct account switch can leave the signed-in flag unchanged.
+            clearUpgrades()
+            cancelPrefetch()
+            for entry in opening.values { entry.task.cancel() }
+            opening.removeAll()
+            fresh.removeAll()
+            // Catalog access can differ between logins. Keep playable files,
+            // but let the new account ask for a better rendition.
+            for (key, entry) in entries where entry.asked > entry.quality {
+                entries[key]?.asked = entry.quality
+            }
+            scheduleSave()
+            #endif
+        }
+    }
     let settings: AppSettings
     let network: NetworkMonitor
     let quality: QualityController
@@ -171,6 +188,17 @@ final class TrackStore {
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     /// The first path update is in: `network` says something real.
     @ObservationIgnored private var networkKnown = false
+    #if os(macOS)
+    /// Only retry tracks heard with a constrained connection in this login.
+    /// Do not sweep old caches or transfer work across accounts.
+    @ObservationIgnored var cacheUpgradesEnabled = false {
+        didSet { if !cacheUpgradesEnabled { clearUpgrades() } }
+    }
+    @ObservationIgnored private var upgradeCandidates: [String] = []
+    @ObservationIgnored private var upgradeTask: Task<Void, Never>?
+    @ObservationIgnored private var upgradeLease: Lease?
+    @ObservationIgnored private var foregroundRequests = 0
+    #endif
     #if canImport(UIKit)
     @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     #endif
@@ -190,6 +218,19 @@ final class TrackStore {
         for var e in index.entries {
             // A download is complete by definition; anything else in that state is debris.
             if e.kind == .download, !e.complete { e.kind = .cache }
+            let previousTier = e.quality
+            e.repairLegacyTier()
+            // The sparse byte map is named by tier. It cannot safely be reused
+            // for a different stream. A queued download will restart normally.
+            if !e.complete, e.quality != previousTier { continue }
+            if let other = entries[e.key] {
+                // A former "lossless" AAC and a regular HQ copy can coincide.
+                // Preserve offline downloads, then prefer a complete file.
+                let keepOther = other.kind == .download || (e.kind == .cache && other.complete)
+                var winner = keepOther ? other : e
+                winner.asked = max(other.asked, e.asked)
+                e = winner
+            }
             entries[e.key] = e
         }
         for e in entries.values where e.kind == .download { states[e.track.id] = .downloaded }
@@ -229,6 +270,11 @@ final class TrackStore {
     func playable(for track: Track, quality: AudioQuality, allowNetwork: Bool) async throws -> PlayableAsset {
         if let asset = localAsset(track.id, atLeast: allowNetwork ? quality : nil) { return asset }
         guard allowNetwork else { throw TrackStoreError.notAvailableOffline }
+        #if os(macOS)
+        foregroundRequests += 1
+        pauseUpgrade()
+        defer { foregroundRequests -= 1; syncUpgrades() }
+        #endif
         var key: String
         do {
             key = try await open(track, quality)
@@ -254,6 +300,9 @@ final class TrackStore {
         touch(key)
         let type = AudioContainer.type(forCodec: entry.codec) ?? AudioContainer.m4a
         let name = AudioDirectories.name(track.id, entry.quality) + "." + AudioContainer.fileExtension(for: type)
+        #if os(macOS)
+        rememberUpgrade(entry)
+        #endif
         return PlayableAsset(asset: bind(lease, to: loader.makeAsset(name: name)), quality: entry.quality,
                              codec: entry.codec, bitrateKbps: entry.bitrateKbps, isLocal: false, retainer: lease)
     }
@@ -294,6 +343,21 @@ final class TrackStore {
         _ = localRevision
         return bestLocal(trackId, atLeast: nil) != nil
     }
+
+    #if os(macOS)
+    /// Only the exact rendition can be used to analyze what's playing.
+    func completedFileURL(for trackID: String, quality: AudioQuality) -> URL? {
+        _ = localRevision
+        guard let e = entries[StoredEntry.key(trackID, quality)], e.complete else { return nil }
+        return directories.directory(e.kind).appendingPathComponent(e.file)
+    }
+
+    /// Lease a prefetched file without fetching or blocking the next transition.
+    func gaplessAsset(for trackID: String, atLeast wanted: AudioQuality?) -> PlayableAsset? {
+        _ = localRevision
+        return localAsset(trackID, atLeast: wanted)
+    }
+    #endif
 
     // MARK: Offline
 
@@ -342,6 +406,9 @@ final class TrackStore {
     /// Drop the transient streaming cache (explicit downloads stay). Files in use right
     /// now (playing, being downloaded) are kept.
     func clearCache() async {
+        #if os(macOS)
+        clearUpgrades()
+        #endif
         for (key, e) in entries where e.kind == .cache && live[key] == nil { delete(key) }
         refreshTotals()
         scheduleSave()
@@ -388,6 +455,9 @@ final class TrackStore {
         touch(key)
         // A cache file could be evicted from under the player; a download can't.
         let lease = e.kind == .cache ? acquire(key, .local) : nil
+        #if os(macOS)
+        rememberUpgrade(e)
+        #endif
         return PlayableAsset(asset: bind(lease, to: AVURLAsset(url: url)), quality: e.quality, codec: e.codec,
                              bitrateKbps: e.bitrateKbps, isLocal: true, retainer: lease)
     }
@@ -420,6 +490,7 @@ final class TrackStore {
             defer {
                 if self.opening[request]?.id == id { self.opening[request] = nil }
             }
+            try Task.checkCancellation()
             let stream = try await service.stream(for: track, quality: quality)
             try Task.checkCancellation()
             return try self.adopt(stream, for: track, asked: quality)
@@ -515,6 +586,13 @@ final class TrackStore {
             let stale = directories.cache.appendingPathComponent(e.file)
             engine.queue.async { try? FileManager.default.removeItem(at: stale) }
         }
+        // A better file may have completed while this one was playing.
+        if let e = entries[key], e.kind == .cache, e.quality < .lossless,
+           entries[StoredEntry.key(e.track.id, .lossless)]?.complete == true {
+            delete(key)
+            refreshTotals()
+            scheduleSave()
+        }
         syncPrefetch()
         evictIfNeeded()
     }
@@ -577,6 +655,9 @@ final class TrackStore {
                 demote(key)
             }
             // A finished prefetch keeps only a plain hold, so it isn't evicted before it plays.
+            #if os(macOS)
+            if upgradeLease?.key == key { finishUpgrade(id) }
+            #endif
             syncPrefetch()
             dropLesserCopies(of: key)
             refreshTotals()
@@ -595,6 +676,14 @@ final class TrackStore {
                 scheduleSave()
             }
             if prefetching?.key == key { cancelPrefetch() }
+            #if os(macOS)
+            if upgradeLease?.key == key {
+                let backgroundOnly = live[key]?.uses.values.reduce(0, +) == 1
+                finishUpgrade(Self.trackId(of: key))
+                // A failed optional transfer must not evict other cached music.
+                if backgroundOnly { return }
+            }
+            #endif
             if case .disk = error {
                 // Most likely out of space: give back whatever cache nobody is using.
                 for (k, e) in entries where e.kind == .cache && live[k] == nil { delete(k) }
@@ -652,6 +741,9 @@ final class TrackStore {
 
     /// (Re)take the prefetch lease that fits the current link.
     private func syncPrefetch() {
+        #if os(macOS)
+        defer { syncUpgrades() }
+        #endif
         guard let p = prefetching else { return }
         guard let key = p.key, let e = entries[key] else {
             guard network.isOnline, !settings.offlineMode, !shouldDeferPrefetch(for: p.trackId) else { return }
@@ -695,6 +787,93 @@ final class TrackStore {
         drop(p.lease)
     }
 
+    // MARK: Opportunistic FLAC cache upgrades
+
+    #if os(macOS)
+    private func rememberUpgrade(_ entry: StoredEntry) {
+        guard cacheUpgradesEnabled, settings.upgradeCacheOnWiFi, settings.streamQualityWiFi == .lossless,
+              !settings.offlineMode, entry.kind == .cache, entry.asked < .lossless,
+              quality.effective < .lossless else { return }
+        upgradeCandidates.removeAll { $0 == entry.key }
+        upgradeCandidates.insert(entry.key, at: 0)
+        upgradeCandidates = Array(upgradeCandidates.prefix(3))
+    }
+
+    private func clearUpgrades() {
+        upgradeCandidates.removeAll()
+        pauseUpgrade()
+    }
+
+    private func pauseUpgrade() {
+        upgradeTask?.cancel()
+        upgradeTask = nil
+        let lease = upgradeLease
+        upgradeLease = nil
+        drop(lease)
+    }
+
+    private func finishUpgrade(_ id: String) {
+        upgradeCandidates.removeAll { Self.trackId(of: $0) == id }
+        pauseUpgrade()
+        syncUpgrades()
+    }
+
+    /// Upgrades reuse the normal cache transfer and sparse resume map. Yield the
+    /// network to every foreground request, download and next-track prefetch.
+    private var canUpgrade: Bool {
+        guard cacheUpgradesEnabled, settings.upgradeCacheOnWiFi, networkKnown, network.isOnline,
+              !settings.offlineMode, !network.isExpensive, !network.isConstrained,
+              network.link == .wifi || network.link == .wired,
+              quality.effective == .lossless, settings.cacheLimitBytes > 0,
+              foregroundRequests == 0, jobs.isEmpty else { return false }
+        if let p = prefetching, p.key.flatMap({ entries[$0] })?.complete != true { return false }
+        return !live.contains { key, usage in
+            usage.uses[.player] != nil && entries[key]?.complete == false
+        }
+    }
+
+    private func syncUpgrades() {
+        guard !upgradeCandidates.isEmpty || upgradeLease != nil || upgradeTask != nil else { return }
+        guard settings.upgradeCacheOnWiFi, settings.streamQualityWiFi == .lossless else {
+            clearUpgrades()
+            return
+        }
+        guard canUpgrade else { pauseUpgrade(); return }
+        guard upgradeLease == nil, upgradeTask == nil else { return }
+        let next = upgradeCandidates.compactMap { entries[$0] }.first { e in
+            e.complete && e.kind == .cache && e.asked < .lossless && states[e.track.id] == nil
+                && !entries(of: e.track.id).contains { $0.complete && $0.satisfies(.lossless) }
+        }
+        guard let next else { return }
+        upgradeTask = Task(priority: .utility) { [weak self] in
+            // Let a track transition settle before starting any optional I/O.
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            let id = next.track.id
+            guard canUpgrade, entries[next.key]?.complete == true else {
+                upgradeTask = nil
+                syncUpgrades()
+                return
+            }
+            do {
+                let key = try await open(next.track, .lossless)
+                guard !Task.isCancelled else { return }
+                upgradeTask = nil
+                guard canUpgrade else { return }
+                // A catalog fallback to AAC is already remembered via "asked".
+                // Do not fetch a second lossy copy in the background.
+                if let e = entries[key], !e.complete, e.quality == .lossless {
+                    upgradeLease = acquire(key, .prefetchAll)
+                    return
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+            }
+            finishUpgrade(id)
+        }
+    }
+    #endif
+
     // MARK: Downloads
 
     private var downloadsAllowed: Bool {
@@ -703,6 +882,9 @@ final class TrackStore {
 
     /// Start, or put back in the queue, whatever the current link and settings call for.
     private func pumpDownloads() {
+        #if os(macOS)
+        defer { syncUpgrades() }
+        #endif
         if downloadsAllowed {
             for p in pending where jobs.count < Self.maxDownloads {
                 let id = p.track.id
@@ -807,6 +989,7 @@ final class TrackStore {
         e.kind = .download
         e.added = Date()
         entries[key] = e
+        localRevision += 1
         return true
     }
 
@@ -992,7 +1175,7 @@ final class TrackStore {
             self.networkKnown = true
             self.pumpDownloads()
         }
-        watchTask = Task { [weak self, network, settings] in
+        watchTask = Task { [weak self, network, settings, quality] in
             var lastGeneration = network.generation
             while !Task.isCancelled {
                 do {
@@ -1020,6 +1203,11 @@ final class TrackStore {
                         _ = network.isConstrained
                         _ = settings.downloadOverCellular
                         _ = settings.cacheLimitBytes
+                        #if os(macOS)
+                        _ = settings.offlineMode
+                        _ = settings.upgradeCacheOnWiFi
+                        _ = quality.effective
+                        #endif
                     } onChange: {
                         changed.resume()
                     }

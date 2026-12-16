@@ -40,6 +40,7 @@ struct QualityController {
 
 final class TrackStore {
     var downloaded: [Track] = []
+    var cacheUpgradesEnabled = false
     var service: any MusicService
     init(service: any MusicService, settings: AppSettings, network: NetworkMonitor, quality: QualityController) {
         self.service = service

@@ -15,6 +15,7 @@ swiftc -swift-version 6 -default-isolation MainActor -parse-as-library -I "$tmp"
   -enable-upcoming-feature NonisolatedNonsendingByDefault \
   "$tmp/Bindings.o" "$core"/{Models,MusicService,Settings,Network/QualityController}.swift \
   "$core"/Audio/{Spectrum*,PlayheadClock}.swift "$core"/Storage/*.swift \
+  mac/YaMusicMac/Audio/MacAudio*.swift mac/YaMusicMac/Audio/DSP/{MacDSP,DSPProcessor}.swift \
   "$tmp/Player.swift" -o "$tmp/check"
 "$tmp/check" "$tmp"
 

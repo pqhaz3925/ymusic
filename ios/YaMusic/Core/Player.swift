@@ -9,7 +9,8 @@ import CoreAudio
 #endif
 
 /// Playback engine. Public API is fixed (UI codes against it).
-/// Pipeline: `TrackStore` asset (file on disk or cache-through stream) -> `AVPlayerItem` -> one `AVPlayer`.
+/// Pipeline: `TrackStore` asset (file on disk or cache-through stream) -> `AVPlayerItem` -> `AVPlayer`.
+/// On Mac a second player can preroll a fully cached successor for a clock-scheduled handoff.
 ///
 /// Nothing here runs per frame. State follows KVO and notifications; the clock is a 0.5 s time
 /// observer that exists only while the app is in the foreground; the spectrum is computed on the
@@ -26,7 +27,7 @@ final class Player {
     private(set) var elapsed: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
     /// Band energies for the wave backdrop (polled by the renderer, not observed).
-    @ObservationIgnored let spectrumSource = SpectrumSource()
+    private(set) var spectrumSource = SpectrumSource()
     /// Station id when playing "My Wave", else nil.
     private(set) var waveStationId: String?
     /// True while the current track is being fetched, or playback waits for data.
@@ -43,7 +44,13 @@ final class Player {
     private(set) var notice: String?
 
     enum RepeatMode: Sendable { case off, all, one }
-    var repeatMode: RepeatMode = .off
+    var repeatMode: RepeatMode = .off {
+        didSet {
+            #if os(macOS)
+            if repeatMode != oldValue { prefetchNext() }
+            #endif
+        }
+    }
 
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var progress: Double { duration > 0 ? elapsed / duration : 0 }
@@ -51,7 +58,13 @@ final class Player {
     /// Output volume, 0...1. Not observed, not persisted.
     var volume: Float {
         get { avPlayer.volume }
-        set { avPlayer.volume = newValue }
+        set {
+            avPlayer.volume = newValue
+            #if os(macOS)
+            prepared?.player.volume = avPlayer.volume
+            MacDSP.shared.playerVolume = Double(avPlayer.volume)
+            #endif
+        }
     }
 
     /// Hooks wired by `AppModel` for offline-safe reporting and account-level likes/dislikes.
@@ -91,6 +104,28 @@ final class Player {
     private let quality: QualityController
     private let network: NetworkMonitor
     private let settings: AppSettings
+    #if os(macOS)
+    private(set) var audioFormat: MacAudioFormat?
+    // The lookup key can differ from the encoded format on a legacy cache hit.
+    private var renditionQuality: AudioQuality?
+    var analysisURL: URL? {
+        guard let current, let renditionQuality else { return nil }
+        return store.completedFileURL(for: current.id, quality: renditionQuality)
+    }
+
+    private struct PreparedItem {
+        let index: Int
+        let track: Track
+        let playable: PlayableAsset
+        let format: MacAudioFormat?
+        let source: SpectrumSource
+        let player: AVPlayer
+        let item: AVPlayerItem
+        let start: CMTime
+    }
+    @ObservationIgnored private var prepared: PreparedItem?
+    @ObservationIgnored private var prepareTask: Task<Void, Never>?
+    #endif
     private var avPlayer = AVPlayer()
     private let nowPlaying = NowPlaying()
     /// Tells whoever draws the spectrum where the playhead is.
@@ -196,6 +231,9 @@ final class Player {
     }
 
     private func configurePlayer() {
+        #if os(macOS)
+        MacDSP.shared.playerVolume = Double(avPlayer.volume)
+        #endif
         avPlayer.automaticallyWaitsToMinimizeStalling = true
         avPlayer.actionAtItemEnd = .pause
         // Audio-only: AirPlay goes through the audio route, which keeps the tap working.
@@ -357,6 +395,9 @@ final class Player {
 
     func seek(to seconds: TimeInterval) {
         guard !idle, current != nil else { return }
+        #if os(macOS)
+        cancelPreparation()
+        #endif
         let t = max(0, min(seconds, max(duration - 0.1, 0)))
         listened += max(0, position - segmentStart)
         segmentStart = t
@@ -414,6 +455,7 @@ final class Player {
 
     func pause() {
         #if os(macOS)
+        cancelPreparation()
         pausedForOtherAudio = false
         #endif
         pauseNudgeTask?.cancel(); pauseNudgeTask = nil
@@ -499,8 +541,16 @@ final class Player {
                 // The tap has to be on the item before it plays (adding it later restarts the
                 // audio pipeline: an audible gap) and it needs the asset's audio track. The item
                 // needs that same header anyway, so waiting for it here costs no time.
-                let mix = try await spectrumMix(for: playable.asset)
+                let audio = try await playable.asset.loadTracks(withMediaType: .audio).first
                 guard gen == generation else { return }
+                #if os(macOS)
+                let format: MacAudioFormat? = if let audio { await MacAudioFormat.read(audio) } else { nil }
+                guard gen == generation else { return }
+                if let format { await MacAudioRoute.shared.match(format.sampleRate) }
+                guard gen == generation else { return }
+                applyFormat(format)
+                #endif
+                let mix = audio.flatMap { spectrumMix(for: $0, track: track, source: spectrumSource) }
                 attach(playable.asset, mix: mix)
             } catch {
                 guard gen == generation else { return }
@@ -511,6 +561,10 @@ final class Player {
 
     /// The store answered: this is what will play. Its header is fetched next.
     private func adopt(_ playable: PlayableAsset) {
+        #if os(macOS)
+        renditionQuality = playable.quality
+        audioFormat = nil
+        #endif
         retainer = playable.retainer
         currentQuality = playable.quality
         currentCodec = playable.codec
@@ -526,10 +580,20 @@ final class Player {
         }
     }
 
+    private func makeItem(_ asset: AVURLAsset, mix: AVAudioMix?) -> AVPlayerItem {
+        let item = AVPlayerItem(asset: asset)
+        #if os(macOS)
+        // Audio-only items default to multichannel. Let macOS spatialize stereo
+        // too, respecting the listener's choice in Control Center.
+        item.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
+        #endif
+        item.audioMix = mix
+        return item
+    }
+
     private func attach(_ asset: AVURLAsset, mix: AVAudioMix?) {
         let gen = generation
-        let item = AVPlayerItem(asset: asset)
-        item.audioMix = mix
+        let item = makeItem(asset, mix: mix)
         self.item = item
         loadingStream = false
         lastDry = nil
@@ -568,6 +632,9 @@ final class Player {
 
     /// Stop sound and forget the item. Callers bump `generation` first.
     private func teardownItem() {
+        #if os(macOS)
+        cancelPreparation()
+        #endif
         loadTask?.cancel(); loadTask = nil
         retryTask?.cancel(); retryTask = nil
         pauseNudgeTask?.cancel(); pauseNudgeTask = nil
@@ -622,6 +689,9 @@ final class Player {
     }
 
     private func finishQueue() {
+        #if os(macOS)
+        MacAudioRoute.shared.restore()
+        #endif
         closeSession()
         generation += 1
         teardownItem()
@@ -641,6 +711,10 @@ final class Player {
     }
 
     private func clearStreamInfo() {
+        #if os(macOS)
+        audioFormat = nil
+        renditionQuality = nil
+        #endif
         currentQuality = nil
         currentCodec = ""
         currentBitrateKbps = nil
@@ -675,7 +749,6 @@ final class Player {
         let savedVolume = avPlayer.volume
         let shouldResume = !idle && current != nil
         let at = shouldResume ? position : 0
-        let hadClock = clockInstalled
         if shouldResume {
             listened += max(0, at - segmentStart)
             generation += 1
@@ -685,17 +758,23 @@ final class Player {
         } else {
             teardownItem()
         }
-        removeClock()
-        playerObservations.forEach { $0.invalidate() }
-        playerObservations = []
-        avPlayer = AVPlayer()
-        avPlayer.volume = savedVolume
-        clockInstalled = hadClock
-        configurePlayer()
+        let replacement = AVPlayer()
+        replacement.volume = savedVolume
+        replacePlayer(replacement)
         if shouldResume, let track = current {
             updateBuffering()
             if !waitsForNetwork(track) { load(track) }
         }
+    }
+
+    private func replacePlayer(_ replacement: AVPlayer) {
+        let hadClock = clockInstalled
+        removeClock()
+        playerObservations.forEach { $0.invalidate() }
+        playerObservations = []
+        avPlayer = replacement
+        clockInstalled = hadClock
+        configurePlayer()
     }
 
     private func observe(_ item: AVPlayerItem, generation gen: Int) {
@@ -749,6 +828,9 @@ final class Player {
     /// matter which event brought us here or how late.
     private func timeControlChanged() {
         guard item != nil else { return }
+        #if os(macOS)
+        if !isAdvancing, position < duration - 0.1 { cancelPreparation() }
+        #endif
         switch avPlayer.timeControlStatus {
         case .playing:
             pauseNudgeTask?.cancel(); pauseNudgeTask = nil
@@ -819,6 +901,9 @@ final class Player {
 
     private func itemEnded(_ gen: Int) {
         guard gen == generation else { return }
+        #if os(macOS)
+        if promotePreparedItem() { return }
+        #endif
         reportLeaving(finished: true)
         guard repeatMode == .one, let item else { advance(); return }
         // Same item again: no refetch. The next `.playing` opens a new listen.
@@ -961,6 +1046,9 @@ final class Player {
     private func refreshElapsed() {
         guard !idle, seekTarget == nil else { return }
         let t = position
+        #if os(macOS)
+        if duration - t <= 5 { prepareNextIfNeeded() }
+        #endif
         if t != elapsed { elapsed = t }
         syncPlayhead()
     }
@@ -1443,24 +1531,136 @@ final class Player {
         emitPlayReport(makePlayReport(track: track, played: played), persistFirst: false)
     }
 
-    private func prefetchNext() {
-        guard session != nil, networkUsable, repeatMode != .one else { return }
-        var next: Track?
-        if queue.indices.contains(index + 1) {
-            next = queue[index + 1]
-        } else if repeatMode == .all, waveStationId == nil, queue.count > 1 {
-            next = queue[0]
-        }
-        if let next { store.prefetch(next, quality: quality.effective) }
+    private var nextIndex: Int? {
+        guard repeatMode != .one else { return nil }
+        if queue.indices.contains(index + 1) { return index + 1 }
+        if repeatMode == .all, waveStationId == nil, queue.count > 1 { return 0 }
+        return nil
     }
+
+    private func prefetchNext() {
+        #if os(macOS)
+        cancelPreparation()
+        #endif
+        guard session != nil, let nextIndex else { return }
+        if networkUsable { store.prefetch(queue[nextIndex], quality: quality.effective) }
+        #if os(macOS)
+        prepareNextIfNeeded()
+        #endif
+    }
+
+    #if os(macOS)
+    private func applyFormat(_ format: MacAudioFormat?) {
+        audioFormat = format
+        guard let format else { return }
+        currentBitrateKbps = format.bitrateKbps ?? currentBitrateKbps
+        if format.codec == "FLAC" {
+            currentQuality = .lossless
+        } else if currentQuality == .lossless, ["AAC", "HE-AAC", "MP3"].contains(format.codec) {
+            currentQuality = format.codec == "HE-AAC" ? .lq : .hq
+        }
+    }
+
+    /// AVQueuePlayer drops the audio pipeline between items with processing taps.
+    /// Instead, preroll one cached successor and start it on the outgoing item's
+    /// host-clock boundary. The store's normal prefetch policy owns all network work.
+    private func prepareNextIfNeeded() {
+        guard settings.gaplessPlayback, session != nil, let nextIndex,
+              let item, isPlaying, isAdvancing, seekTarget == nil,
+              duration > 0, duration - position <= 5, duration - position > 0.4,
+              prepared == nil, prepareTask == nil, isLocalPlayback || analysisURL != nil else { return }
+        let track = queue[nextIndex]
+        guard let playable = store.gaplessAsset(for: track.id, atLeast: networkUsable ? quality.effective : nil)
+            else { return }
+        let gen = generation
+        prepareTask = Task { [weak self] in
+            guard let audio = try? await playable.asset.loadTracks(withMediaType: .audio).first else { return }
+            let format = await MacAudioFormat.read(audio)
+            guard let self, !Task.isCancelled, self.generation == gen, self.nextIndex == nextIndex else { return }
+            if let format, MacAudioRoute.shared.needsSwitch(to: format.sampleRate) { return }
+            let source = SpectrumSource()
+            let mix = self.spectrumMix(for: audio, track: track, source: source)
+            let queued = self.makeItem(playable.asset, mix: mix)
+            let standby = AVPlayer(playerItem: queued)
+            standby.automaticallyWaitsToMinimizeStalling = false
+            standby.allowsExternalPlayback = false
+            standby.actionAtItemEnd = .pause
+            standby.isMuted = self.avPlayer.isMuted
+            // Preroll requires a ready player at rate zero. Bound setup time;
+            // on a slow or unsupported file use the normal end-of-item path.
+            for _ in 0..<50 {
+                if standby.status != .unknown && queued.status != .unknown { break }
+                try? await Task.sleep(for: .milliseconds(20))
+                if Task.isCancelled { return }
+            }
+            // Hold the opening spectrum across preroll, until the visible view
+            // can switch from the outgoing source to this one.
+            if self.spectrumSource.isWatched { source.beginWatching() }
+            guard standby.status == .readyToPlay, queued.status == .readyToPlay,
+                  !Task.isCancelled, await standby.preroll(atRate: 1),
+                  !Task.isCancelled, self.generation == gen, self.nextIndex == nextIndex,
+                  self.settings.gaplessPlayback, self.isPlaying, self.isAdvancing,
+                  let timebase = item.timebase else { return }
+            let clock = CMClock.hostTimeClock
+            let start = timebase.convertTime(item.duration, to: clock)
+            guard (0.25...5.5).contains((start - clock.time).seconds) else { return }
+            standby.volume = self.avPlayer.volume
+            self.prepared = PreparedItem(index: nextIndex, track: track, playable: playable,
+                                         format: format, source: source, player: standby, item: queued, start: start)
+            standby.setRate(1, time: .invalid, atHostTime: start)
+        }
+    }
+
+    private func cancelPreparation() {
+        prepareTask?.cancel()
+        prepareTask = nil
+        prepared?.player.pause()
+        prepared?.player.replaceCurrentItem(with: nil)
+        prepared?.source.endWatching()
+        prepared = nil
+    }
+
+    /// The next player already owns a running clock. Move the observers, reporting
+    /// and visualizer to that clock, without seeking or restarting its output.
+    private func promotePreparedItem() -> Bool {
+        guard let next = prepared, next.player.status == .readyToPlay,
+              next.item.status == .readyToPlay, isPlaying else { return false }
+        prepared = nil
+        reportLeaving(finished: true)
+        closeSession()
+        generation += 1
+        teardownItem()
+        index = next.index
+        retries = 0
+        resetPosition()
+        duration = Double(next.track.durationMs) / 1000
+        next.source.endWatching()
+        spectrumSource = next.source
+        adopt(next.playable)
+        applyFormat(next.format)
+        item = next.item
+        replacePlayer(next.player)
+        observe(next.item, generation: generation)
+        itemStatusChanged(generation)
+        publishNowPlaying()
+        return true
+    }
+
+    func refreshAudioPreferences() {
+        prefetchNext()
+    }
+    #endif
 
     // MARK: Spectrum
 
     /// Audio mix that feeds the wave backdrop, or `nil` (no audio track, tap refused): then
-    /// the track just plays without it. Throws when the asset itself can't be read.
-    private func spectrumMix(for asset: AVURLAsset) async throws -> AVAudioMix? {
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return nil }
-        return SpectrumTap.audioMix(for: track, publishingTo: spectrumSource)
+    /// the track just plays without it.
+    private func spectrumMix(for audio: AVAssetTrack, track: Track, source: SpectrumSource) -> AVAudioMix? {
+        #if os(macOS)
+        return SpectrumTap.audioMix(for: audio, publishingTo: source, dsp: MacDSP.shared.makeProcessor(track: track))
+        #else
+        return SpectrumTap.audioMix(for: audio, publishingTo: source)
+        #endif
     }
 
     // MARK: System integration
@@ -1539,6 +1739,7 @@ final class Player {
     /// Re-bind `AVPlayerItem` (and its `MTAudioProcessingTap`) after a macOS output device switch
     /// or wake from sleep, or recreate `AVPlayer` if `coreaudiod` restarted.
     private func scheduleMacAudioRecovery(recreate: Bool) {
+        cancelPreparation()
         routeRecoveryTask?.cancel()
         routeRecoveryTask = Task {
             try? await Task.sleep(for: .milliseconds(250))

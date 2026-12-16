@@ -424,12 +424,17 @@ nonisolated final class Transfer: FetchClient, @unchecked Sendable {
         identify()
         let type = self.type ?? fallbackType
         let directory = destination
-        let file = directory.appendingPathComponent(name + "." + AudioContainer.fileExtension(for: type))
+        let ext = AudioContainer.fileExtension(for: type)
+        var file = directory.appendingPathComponent(name + "." + ext)
         let fm = FileManager.default
         fsync(fd)
         do {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-            try? fm.removeItem(at: file)
+            // A reclassified AAC fallback may still be playing under the old
+            // "lossless" filename. Never overwrite another rendition's bytes.
+            if fm.fileExists(atPath: file.path) {
+                file = directory.appendingPathComponent(name + "." + UUID().uuidString + "." + ext)
+            }
             // A rename within the volume is atomic; the open descriptor keeps serving readers.
             try fm.moveItem(at: partURL, to: file)
         } catch {

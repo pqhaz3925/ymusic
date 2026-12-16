@@ -10,3 +10,6 @@ fi
 cargo test --locked --manifest-path core/Cargo.toml
 scripts/tests/app-model.sh
 scripts/test-wave.sh
+scripts/tests/cache-upgrade.sh
+scripts/tests/audio-inspection.sh
+scripts/tests/dsp.sh

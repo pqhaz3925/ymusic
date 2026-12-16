@@ -32,6 +32,23 @@ nonisolated struct StoredEntry: Codable, Sendable {
 
     var key: String { Self.key(track.id, quality) }
 
+    /// Old builds saved the requested lossless tier for some AAC/MP3 fallbacks.
+    /// Keep the original file path and remember that a FLAC request already
+    /// returned this file, so replay doesn't keep downloading the same AAC.
+    mutating func repairLegacyTier() {
+        guard quality == .lossless, codec != "flac", codec != "flac-mp4" else { return }
+        asked = .lossless
+        if codec.hasPrefix("he-aac") {
+            quality = .lq
+        } else {
+            switch bitrateKbps ?? 0 {
+            case 1...96: quality = .lq
+            case 97...192: quality = .nq
+            default: quality = .hq
+            }
+        }
+    }
+
     static func key(_ trackId: String, _ quality: AudioQuality) -> String {
         trackId + "|" + quality.rawValue
     }

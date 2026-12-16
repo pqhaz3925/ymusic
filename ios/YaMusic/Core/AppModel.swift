@@ -60,6 +60,9 @@ final class AppModel {
         self.store = store
         self.library = Library(service: service)
         self.player = Player(service: service, store: store, quality: quality, network: network, settings: settings)
+        #if os(macOS)
+        store.cacheUpgradesEnabled = isSignedIn
+        #endif
         #if DEBUG
         if let debugToken, debugToken.count >= 20, debugToken != token {
             replaceAccount(token: debugToken)
@@ -173,6 +176,9 @@ final class AppModel {
     /// replacing that entry, including direct token changes and a debug launch override.
     private func replaceAccount(token: String?) {
         accountGeneration += 1
+        #if os(macOS)
+        store.cacheUpgradesEnabled = false
+        #endif
         player.resetForAccountChange()
         flushingLikes = false
         flushingDislikes = false
@@ -191,6 +197,9 @@ final class AppModel {
         service = Self.makeService(token: token)
         player.service = service
         store.service = service
+        #if os(macOS)
+        store.cacheUpgradesEnabled = isSignedIn
+        #endif
         library.service = service
         bindPlayer()
     }

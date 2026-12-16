@@ -16,6 +16,9 @@ nonisolated struct Track: Identifiable, Hashable, Sendable, Codable {
     var coverURI: String? = nil
     var durationMs: Int = 0
     var explicit: Bool = false
+    /// Optional EBU R128 measurements from the catalog. Older cache entries have neither.
+    var integratedLUFS: Double? = nil
+    var truePeakDB: Double? = nil
 
     var artistLine: String { artists.map(\.name).joined(separator: ", ") }
     var fullTitle: String { version.map { "\(title) (\($0))" } ?? title }

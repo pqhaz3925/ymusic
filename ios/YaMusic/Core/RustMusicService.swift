@@ -110,7 +110,8 @@ nonisolated final class RustMusicService: MusicService {
 
     private static func map(_ t: FfiTrack) -> Track {
         Track(id: t.id, title: t.title, version: t.version, artists: t.artists.map(map),
-              albumId: t.albumId, coverURI: t.coverUri, durationMs: Int(t.durationMs), explicit: t.explicit)
+              albumId: t.albumId, coverURI: t.coverUri, durationMs: Int(t.durationMs), explicit: t.explicit,
+              integratedLUFS: t.integratedLufs, truePeakDB: t.truePeakDb)
     }
 
     private static func map(_ a: FfiAlbum) -> Album {

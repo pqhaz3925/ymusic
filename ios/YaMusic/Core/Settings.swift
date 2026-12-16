@@ -25,6 +25,8 @@ final class AppSettings {
         var streamQualityCellular: AudioQuality = .hq
         var downloadQuality: AudioQuality = .hq
         var adaptiveQuality = true
+        var upgradeCacheOnWiFi: Bool?
+        var gaplessPlayback: Bool?
         var downloadOverCellular = false
         var autoDownloadLiked = false
         var offlineMode = false
@@ -57,6 +59,16 @@ final class AppSettings {
     var downloadQuality: AudioQuality { get { values.downloadQuality } set { update { $0.downloadQuality = newValue } } }
     /// Temporarily lower the stream quality on a weak link and restore it when the link recovers.
     var adaptiveQuality: Bool { get { values.adaptiveQuality } set { update { $0.adaptiveQuality = newValue } } }
+    #if os(macOS)
+    var upgradeCacheOnWiFi: Bool {
+        get { values.upgradeCacheOnWiFi ?? true }
+        set { update { $0.upgradeCacheOnWiFi = newValue } }
+    }
+    var gaplessPlayback: Bool {
+        get { values.gaplessPlayback ?? true }
+        set { update { $0.gaplessPlayback = newValue } }
+    }
+    #endif
     var downloadOverCellular: Bool { get { values.downloadOverCellular } set { update { $0.downloadOverCellular = newValue } } }
     /// Keep every liked track downloaded.
     var autoDownloadLiked: Bool { get { values.autoDownloadLiked } set { update { $0.autoDownloadLiked = newValue } } }

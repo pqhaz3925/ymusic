@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::sync::OnceCell;
 
 use crate::client::rotor_sessions::{SessionParams, WaveFeedback};
-use crate::client::tracks::Quality;
+use crate::client::tracks::{Quality, StreamInfo};
 use crate::models::album::Album;
 use crate::models::artist::Artist;
 use crate::models::common::{Cover, TrackShort};
@@ -70,6 +70,8 @@ pub struct FfiTrack {
     pub cover_uri: Option<String>,
     pub duration_ms: i64,
     pub explicit: bool,
+    pub integrated_lufs: Option<f64>,
+    pub true_peak_db: Option<f64>,
 }
 
 /// A track occurrence belongs to the radio session and batch that produced it.
@@ -211,6 +213,8 @@ fn map_track(t: &Track) -> Option<FfiTrack> {
         cover_uri: t.cover_uri.clone().or_else(|| t.og_image.clone()),
         duration_ms: t.duration_ms.unwrap_or(0),
         explicit: t.explicit.unwrap_or(false),
+        integrated_lufs: t.r128.as_ref().and_then(|r| r.i).filter(|v| v.is_finite()),
+        true_peak_db: t.r128.as_ref().and_then(|r| r.tp).filter(|v| v.is_finite()),
     })
 }
 
@@ -353,6 +357,27 @@ impl FfiSearch {
     fn is_empty(&self) -> bool {
         self.best.is_none() && self.tracks.is_empty() && self.albums.is_empty()
             && self.artists.is_empty() && self.playlists.is_empty()
+    }
+}
+
+/// The service can return an AAC fallback with "lossless" (or no quality)
+/// in its response. Never infer lossless from the requested tier.
+fn stream_tier(s: &StreamInfo, requested: Quality) -> &'static str {
+    match s.codec.as_str() {
+        "flac" | "flac-mp4" => "lossless",
+        "he-aac" | "he-aac-mp4" => "lq",
+        _ => match s.bitrate {
+            Some(1..=96) => "lq",
+            Some(97..=192) => "nq",
+            Some(193..) => "hq",
+            _ => match s.quality.as_deref() {
+                Some("lq") => "lq",
+                Some("nq") => "nq",
+                Some("hq") => "hq",
+                _ if requested == Quality::Normal => "nq",
+                _ => "hq",
+            },
+        },
     }
 }
 
@@ -699,11 +724,7 @@ impl YmClient {
             found = self.inner.direct_link(&track_id, q, None).await;
         }
         let s = found?;
-        let granted = match s.quality.as_deref() {
-            Some(v @ ("lossless" | "hq" | "nq" | "lq")) => v.to_owned(),
-            _ if s.codec.starts_with("he-aac") => "lq".to_owned(),
-            _ => q.as_str().to_owned(),
-        };
+        let granted = stream_tier(&s, q).to_owned();
         Ok(FfiStream { url: s.url, key: s.key.filter(|k| !k.is_empty()), codec: s.codec, bitrate: s.bitrate, quality: granted })
     }
 
@@ -878,6 +899,30 @@ fn wave_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_quality_follows_the_codec_not_the_request() {
+        for (codec, bitrate, tier) in [
+            ("flac-mp4", None, "lossless"), ("flac", Some(905), "lossless"),
+            ("he-aac-mp4", Some(64), "lq"), ("aac-mp4", Some(256), "hq"),
+            ("aac", Some(192), "nq"), ("mp3", Some(128), "nq"), ("", None, "hq"),
+        ] {
+            let mut s = StreamInfo { codec: codec.into(), bitrate, ..Default::default() };
+            assert_eq!(stream_tier(&s, Quality::Lossless), tier);
+            s.quality = Some("lossless".into());
+            assert_eq!(stream_tier(&s, Quality::Lossless), tier);
+        }
+    }
+
+    #[test]
+    fn track_loudness_passes_through_without_inventing_missing_values() {
+        let v = serde_json::json!({"id": 123, "r128": {"i": -9.75, "tp": 0.4}});
+        let t = map_track(&serde_json::from_value(v).unwrap()).unwrap();
+        assert_eq!((t.integrated_lufs, t.true_peak_db), (Some(-9.75), Some(0.4)));
+        let v = serde_json::json!({"id": 456});
+        let t = map_track(&serde_json::from_value(v).unwrap()).unwrap();
+        assert_eq!((t.integrated_lufs, t.true_peak_db), (None, None));
+    }
 
     #[tokio::test]
     async fn search_preserves_artist_and_retries_only_empty_results() {

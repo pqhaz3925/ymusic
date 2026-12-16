@@ -20,6 +20,12 @@ My Wave takes its colours from the cover art. Bass pushes the paint forward, sha
 
 ## Mac
 
+**Click the format badge** (for example, `FLAC 24/44.1`) to see bit depth, sample rate, bitrate, processing and the output device. The badge describes the source file. Bluetooth and the system mixer may change the signal. Once the file is cached, the panel shows its spectrogram, dynamics and peaks before processing. A sharp high-frequency cutoff alone cannot prove lossy transcoding.
+
+**Settings → «Обработка звука»** offers R128 loudness matching for tracks with catalogue measurements, five parametric EQ bands, preamp and low-volume bass compensation. Each output gets its own EQ profile. Processing and wired DAC rate matching are off by default. Changing sample rate affects the entire system output and may interrupt audio.
+
+**Gapless playback** requires both tracks to be loaded and no DAC rate change between them. Once an unmetered Wi-Fi or Ethernet connection recovers, the player can upgrade up to three recent tracks cached at reduced quality to FLAC. Both features can be turned off in Settings.
+
 **Press ⌘T** to open My Wave full screen. It works with any track, including music from your own playlists. Press Space to pause or resume and Esc to return to the main window.
 
 ![Full-screen My Wave with cover art, track information and playback controls](docs/screens/mac-visualizer.webp)

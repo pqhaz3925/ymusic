@@ -1,45 +1,68 @@
 import AVFoundation
 import MediaToolbox
 
-/// Lets a `SpectrumAnalyzer` look at what an `AVPlayerItem` plays, through an
-/// `MTAudioProcessingTap` on the item's audio mix. The tap is read-only: samples pass through
-/// untouched. Works for file and progressive-download assets (not HLS).
+/// A single in-place tap for file and progressive-download assets (not HLS).
+/// The visualizer sees the samples after any optional Mac audio processing.
 nonisolated enum SpectrumTap {
-    /// Audio mix carrying the tap for `track`, or `nil` when the tap can't be created —
-    /// playback then simply goes on without feeding the visualiser.
+    private final class Context {
+        let analyzer: SpectrumAnalyzer
+        #if os(macOS)
+        var dsp: DSPProcessor?
+        #endif
+
+        init(_ source: SpectrumSource) { analyzer = SpectrumAnalyzer(source: source) }
+    }
+
     static func audioMix(for track: AVAssetTrack, publishingTo source: SpectrumSource) -> AVAudioMix? {
-        let analyzer = SpectrumAnalyzer(source: source)
-        // Lifetime: `init` (always called inside Create) takes one reference for the tap's
-        // storage and `finalize` (always paired with it) drops it. Nothing else owns the
-        // analyser, so it lives exactly as long as the tap, however fast items are replaced.
+        audioMix(for: track, context: Context(source))
+    }
+
+    #if os(macOS)
+    static func audioMix(for track: AVAssetTrack, publishingTo source: SpectrumSource, dsp: DSPProcessor?) -> AVAudioMix? {
+        let context = Context(source)
+        context.dsp = dsp
+        return audioMix(for: track, context: context)
+    }
+    #endif
+
+    /// A failed tap must not block playback. The init callback takes one reference
+    /// inside Create and finalize drops it, even if the player quickly swaps items.
+    private static func audioMix(for track: AVAssetTrack, context: Context) -> AVAudioMix? {
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passUnretained(analyzer).toOpaque(),
+            clientInfo: Unmanaged.passUnretained(context).toOpaque(),
             init: { _, clientInfo, storageOut in
-                if let clientInfo { _ = Unmanaged<SpectrumAnalyzer>.fromOpaque(clientInfo).retain() }
+                if let clientInfo { _ = Unmanaged<Context>.fromOpaque(clientInfo).retain() }
                 storageOut.pointee = clientInfo
             },
             finalize: { tap in
-                Unmanaged<SpectrumAnalyzer>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
+                Unmanaged<Context>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
             },
             prepare: { tap, _, format in
-                SpectrumTap.analyzer(of: tap).configure(format.pointee)
+                let state = SpectrumTap.context(of: tap)
+                state.analyzer.configure(format.pointee)
+                #if os(macOS)
+                state.dsp?.configure(format.pointee)
+                #endif
             },
             unprepare: { tap in
-                SpectrumTap.analyzer(of: tap).reset()
+                SpectrumTap.context(of: tap).analyzer.reset()
             },
             process: { tap, frames, _, buffers, framesOut, flagsOut in
-                // In-place pass-through: the system fills `buffers` with the source audio.
                 var range = CMTimeRange.invalid
                 let status = MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, &range, framesOut)
                 guard status == noErr else { framesOut.pointee = 0; return }
-                SpectrumTap.analyzer(of: tap).process(buffers, frames: framesOut.pointee,
-                                                      mediaStart: range.start.seconds,
-                                                      mediaDuration: range.duration.seconds)
+                let state = SpectrumTap.context(of: tap)
+                #if os(macOS)
+                if flagsOut.pointee & kMTAudioProcessingTapFlag_StartOfStream != 0 { state.dsp?.reset() }
+                state.dsp?.process(buffers, frames: framesOut.pointee)
+                #endif
+                state.analyzer.process(buffers, frames: framesOut.pointee,
+                                       mediaStart: range.start.seconds, mediaDuration: range.duration.seconds)
             })
 
         var tap: MTAudioProcessingTap?
-        let status = withExtendedLifetime(analyzer) {
+        let status = withExtendedLifetime(context) {
             MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
                                        kMTAudioProcessingTapCreationFlag_PreEffects, &tap)
         }
@@ -52,7 +75,7 @@ nonisolated enum SpectrumTap {
         return mix
     }
 
-    private static func analyzer(of tap: MTAudioProcessingTap) -> SpectrumAnalyzer {
-        Unmanaged<SpectrumAnalyzer>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    private static func context(of tap: MTAudioProcessingTap) -> Context {
+        Unmanaged<Context>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
     }
 }
