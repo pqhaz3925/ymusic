@@ -15,6 +15,7 @@ private final class VisualizerWindow: NSWindow {
 
 @Observable
 final class WindowState: NSObject, NSWindowDelegate {
+    static let centerCoverKey = "ym.visualizer.centerCover"
     static let autoHideControlsKey = "ym.visualizer.autoHideControls"
 
     var visible = true
@@ -147,12 +148,30 @@ private struct Visualizer: View {
     @Environment(WindowState.self) private var window
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(WindowState.autoHideControlsKey) private var autoHide = false
+    @AppStorage(WindowState.centerCoverKey) private var centerCover = false
     @State private var controlsShown = true
     @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack(alignment: .bottom) {
             WaveBackdrop(active: window.visualizerVisible, visualizerSurface: surface)
+            if let url = centeredArtwork {
+                GeometryReader { proxy in
+                    let side = min(320, min(proxy.size.width, proxy.size.height) * 0.34)
+                    CoverImage(url: url, cornerRadius: side * 0.065)
+                        .id(url)
+                        .frame(width: side, height: side)
+                        .clipShape(.rect(cornerRadius: side * 0.065))
+                        .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .opacity(window.expanded ? 1 : 0)
+                .animation(reduceMotion ? nil : window.expanded
+                           ? .easeOut(duration: 0.22).delay(0.2) : .easeIn(duration: 0.12),
+                           value: window.expanded)
+            }
             controls
                 .opacity(controlsShown ? 1 : 0)
                 .allowsHitTesting(controlsShown)
@@ -192,18 +211,32 @@ private struct Visualizer: View {
         }
     }
 
+    private var centeredArtwork: URL? {
+        centerCover ? player.current?.coverURL(600) : nil
+    }
+
     private var controls: some View {
         HStack(spacing: 36) {
             HStack(spacing: 14) {
                 if let track = player.current {
-                    CoverImage(url: track.coverURL(200), cornerRadius: 9)
-                        .frame(width: 56, height: 56)
-                        .clipShape(.rect(cornerRadius: 9))
+                    if centeredArtwork == nil {
+                        CoverImage(url: track.coverURL(200), cornerRadius: 9)
+                            .frame(width: 56, height: 56)
+                            .clipShape(.rect(cornerRadius: 9))
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(track.fullTitle).font(.system(size: 18, weight: .semibold))
                         Text(track.artistLine).font(.system(size: 15)).foregroundStyle(.white.opacity(0.72))
                     }
                     .lineLimit(1)
+                    // Feather only the actual label bounds, not the entire left column.
+                    .background {
+                        RoundedRectangle(cornerRadius: 20)
+                            .fill(.black.opacity(0.42))
+                            .padding(-18)
+                            .blur(radius: 16)
+                            .allowsHitTesting(false)
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

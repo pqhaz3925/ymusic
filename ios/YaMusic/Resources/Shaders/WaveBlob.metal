@@ -39,7 +39,7 @@ struct WaveUniforms {
     float4 view;       // xy = drawable size in px, zw = touch in px
     float4 clocks;     // x = time, y = flow, z = touchAmt, w = intensity
     float4 misc;       // x = dim, y = beatCos, z = heft, w = close follow-up accent
-    float4 framing;    // xy = vertical/horizontal offset, z = unrevealed fraction
+    float4 framing;    // xy = vertical/horizontal offset, z = unrevealed fraction, w = extra fold opacity
 };
 
 struct WaveVertexOut {
@@ -451,6 +451,17 @@ fragment half4 waveFragment(WaveVertexOut in [[stage_in]], constant WaveUniforms
     float3 lin = baseLin * lum * lum * (1.0 + 0.46 * totalWash);
     lin += baseLin * cloudMask * vocalVeil * (0.20 + 0.14 * highMid) * intensity * (0.45 + 0.55 * bodyMask);
     lin += bodyGlowTint * cloudMask * cloudMask * (0.55 * thunderInner + 0.78 * waveInner) * (0.28 + 0.72 * bodyMask);
+
+    // A translucent inner pleat anchored to each moving paint sheet. Fade before
+    // either seam and suppress undersampled folds. Leave the outer rim intact.
+    if (u.framing.w > 0.0) {
+        float seam = s - (0.40 + 0.12 * bend + 0.08 * (a - b));
+        float veil = smoothstep(-0.20, 0.0, seam) * (1.0 - smoothstep(0.0, 0.07 + aa, seam));
+        float shade = smoothstep(0.0, 0.08, seam) * (1.0 - smoothstep(0.08, 0.24, seam));
+        float opacity = u.framing.w * resolved * cloudMask * (1.0 - smoothstep(0.80, 0.92, s));
+        lin *= 1.0 - 0.13 * shade * opacity;
+        lin = mix(lin, bodyGlowTint * weather, 0.17 * veil * opacity * intensity);
+    }
 
     // Crisp luminous cloud borders ("обводка"): alive on highs/melody, localized flares on kicks,
     // snares, and sweeping organically across cloud contours during rolling storm waves.

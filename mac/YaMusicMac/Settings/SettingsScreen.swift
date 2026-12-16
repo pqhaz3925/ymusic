@@ -9,6 +9,7 @@ struct SettingsScreen: View {
     @Environment(\.openWindow) private var openWindow
 
     @AppStorage(WindowState.autoHideControlsKey) private var autoHideControls = false
+    @AppStorage(WindowState.centerCoverKey) private var centerCover = false
     @State private var clearing = false
 
     var body: some View {
@@ -68,6 +69,7 @@ struct SettingsScreen: View {
                         Text(m.title).tag(m)
                     }
                 }
+                Toggle("Обложка по центру визуализатора", isOn: $centerCover)
                 Picker("Панель визуализатора", selection: $autoHideControls) {
                     Text("Всегда видна").tag(false)
                     Text("При движении мыши").tag(true)
