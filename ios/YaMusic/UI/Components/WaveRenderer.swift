@@ -95,6 +95,21 @@ final class WaveLayerView: WavePlatformView {
 
     private var metalLayer: CAMetalLayer? { layer as? CAMetalLayer }
 
+    #if os(macOS)
+    // Keep both drawables attached during the handoff. Only the motion travels between them.
+    func inheritMotion(from source: WaveLayerView) {
+        smoother = source.smoother
+        needsStill = true
+    }
+
+    private(set) var transition: WaveTransition?
+
+    func beginTransition(_ transition: WaveTransition) {
+        self.transition = transition
+        refresh()
+    }
+    #endif
+
     // MARK: Setup
 
     #if canImport(UIKit)
@@ -264,6 +279,9 @@ final class WaveLayerView: WavePlatformView {
             stopLink()
             stopWatching(spectrum)
             if visible, needsStill { drawStill() }
+            #if os(macOS)
+            if visible, transition != nil { startLink(fps: 60) }
+            #endif
         }
     }
 
@@ -307,6 +325,14 @@ final class WaveLayerView: WavePlatformView {
 
     fileprivate func tick(_ link: CADisplayLink) {
         let animating = targetFPS > 0
+        #if os(macOS)
+        // The camera can move over a paused or static wave without advancing the simulation.
+        if !animating, visible, transition != nil {
+            draw()
+            if transition == nil { stopLink() }
+            return
+        }
+        #endif
         guard animating || settling else { refresh(); return }
         let now = link.targetTimestamp
         let dt = lastTimestamp > 0 ? now - lastTimestamp : 1.0 / 60
@@ -355,6 +381,16 @@ final class WaveLayerView: WavePlatformView {
                        Float(smoother.touchPoint.x) * sx, Float(smoother.touchPoint.y) * sy)
         u.misc.x = config.dim
         u.framing.x = config.verticalOffset
+        #if os(macOS)
+        if transition != nil {
+            // Window creation and drawable allocation must not eat the beginning of the move.
+            let time = CACurrentMediaTime()
+            if transition?.start == nil { transition?.start = time }
+            transition?.apply(to: &u, at: time)
+            // Hold the collapsed frame until AppKit finishes closing the window.
+            if u.framing.z == 0, transition?.to == 1 { transition = nil }
+        }
+        #endif
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture

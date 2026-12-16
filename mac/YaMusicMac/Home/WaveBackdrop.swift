@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// The home header and visualizer share one Metal surface, including its accumulated motion.
+/// The home header and visualizer keep separate drawables and share the cover palette.
 struct WaveBackdrop: View {
     var active: Bool
-    var verticalOffset: Float = 0
+    var visualizerSurface: WaveLayerView?
+    private var verticalOffset: Float { visualizerSurface == nil ? 0 : Float(WaveTransition.fullscreen.minY) }
 
     @Environment(Player.self) private var player
     @Environment(AppSettings.self) private var settings
@@ -13,7 +14,7 @@ struct WaveBackdrop: View {
     var body: some View {
         Group {
             if WaveMetal.shared != nil {
-                WaveHost(surface: window.wave, config: config, spectrum: player.spectrumSource)
+                WaveHost(surface: visualizerSurface ?? window.wave, config: config, spectrum: player.spectrumSource)
             } else {
                 RadialGradient(colors: [palette[2], palette[0].opacity(0.7), .black],
                                center: UnitPoint(x: 0.5, y: 0.34 + CGFloat(verticalOffset)),
@@ -48,7 +49,7 @@ struct WaveBackdrop: View {
     }
 }
 
-/// SwiftUI owns each container. Only the visible one may drive the shared layer.
+/// Keep the last frame in the inactive host until it is covered.
 private struct WaveHost: NSViewRepresentable {
     let surface: WaveLayerView
     let config: WaveConfig

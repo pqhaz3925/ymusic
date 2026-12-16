@@ -124,7 +124,7 @@ struct HomeHero: View {
             // The shader puts the cloud's core at 34% of the layer: size the layer so the core
             // sits behind the title, starting under the toolbar; clip at the hero's bottom.
             let blobHeight = (Self.titleCenter + topInset) / 0.34
-            WaveBackdrop(active: heroVisible && window.visible && !window.visualizerVisible)
+            WaveBackdrop(active: heroVisible && window.visible && !window.expanded)
                 .frame(height: blobHeight)
                 .frame(height: HomeScreen.heroHeight + topInset, alignment: .top)
                 .clipped()

@@ -43,7 +43,7 @@ nonisolated struct WaveUniforms {
     var clocks = SIMD4<Float>(0, 0, 0, WaveSmoother.idleIntensity)
     /// x = dim, y = beatCos, z = weight of the low end, w = extra rim on a close follow-up.
     var misc = SIMD4<Float>(1, 0, 0, 0)
-    /// x = vertical offset as a fraction of height, yzw reserved.
+    /// xy = vertical and horizontal offsets in wave heights, z = unrevealed fraction.
     var framing = SIMD4<Float>.zero
 }
 

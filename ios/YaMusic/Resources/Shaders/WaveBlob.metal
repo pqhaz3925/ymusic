@@ -39,7 +39,7 @@ struct WaveUniforms {
     float4 view;       // xy = drawable size in px, zw = touch in px
     float4 clocks;     // x = time, y = flow, z = touchAmt, w = intensity
     float4 misc;       // x = dim, y = beatCos, z = heft, w = close follow-up accent
-    float4 framing;    // x = vertical offset as a fraction of height
+    float4 framing;    // xy = vertical/horizontal offset, z = unrevealed fraction
 };
 
 struct WaveVertexOut {
@@ -227,7 +227,7 @@ fragment half4 waveFragment(WaveVertexOut in [[stage_in]], constant WaveUniforms
     float2 size = max(u.view.xy, float2(1.0));
     float aspect = size.x / size.y;
     float2 uv = position / size.y;
-    uv.y -= u.framing.x;
+    uv -= u.framing.yx;
     float yN = uv.y;
     float2 centre = float2(aspect * 0.5, 0.35);
 
@@ -479,5 +479,14 @@ fragment half4 waveFragment(WaveVertexOut in [[stage_in]], constant WaveUniforms
     float lit = saturate(max(rgb.r, max(rgb.g, rgb.b)) * 24.0);
     rgb += (d1 + d2 - 1.0) / 255.0 * lit;
 
-    return half4(half3(clamp(rgb, 0.0, 1.0)), 1.0h);
+    // Reveal the outer folds before the surrounding black. The edge follows the same
+    // moving pigment as the wave, so there's no visible rectangle around the expansion.
+    float alpha = 1.0;
+    if (u.framing.z > 0.0) {
+        float radius = length(p / float2(0.52 * aspect, 0.54));
+        float edge = 1.55 - 1.06 * u.framing.z;
+        alpha = 1.0 - smoothstep(edge, edge + 0.66, radius - 0.24 * cloudMask - 0.10 * cloudVol);
+        alpha *= 1.0 - smoothstep(0.90, 1.0, u.framing.z);
+    }
+    return half4(half3(clamp(rgb, 0.0, 1.0) * alpha), half(alpha));
 }

@@ -1,17 +1,50 @@
 // From the repo root, build this standalone check with
 // swiftc -O scripts/tests/WaveMotionTests.swift ios/YaMusic/Core/Audio/{SpectrumSource,PlayheadClock}.swift \
-//   ios/YaMusic/UI/Components/WaveDynamics.swift -o /tmp/wave-motion && /tmp/wave-motion
+//   ios/YaMusic/UI/Components/WaveDynamics.swift mac/YaMusicMac/Player/WaveTransition.swift -o /tmp/wave-motion && /tmp/wave-motion
 import Foundation
 
 @main
 enum WaveMotionTests {
     static func main() {
         for fps in [15, 30, 60, 120] {
+            checkTransition(fps: fps)
             run(fps: fps)
             checkRidgeLight(fps: fps)
             checkPigment(fps: fps)
             checkBassBreak(fps: fps)
             print("Wave motion passed at \(fps) fps")
+        }
+    }
+
+    static func checkTransition(fps: Int) {
+        // Off-centre window, clipped above the display, with a different aspect from the display.
+        let home = CGRect(x: 0.32, y: -0.06, width: 0.48, height: 0.57)
+        var enter = WaveTransition(home: home, duration: 0.48, from: 0, to: 1)
+        precondition(enter.progress(at: 100) == 0)  // still waiting for the first drawable
+        enter.start = 100
+        let exit = WaveTransition(home: home, start: 101, duration: 0.38, from: 1, to: 0)
+        func frame(_ move: WaveTransition, _ time: Double) -> WaveUniforms {
+            var u = WaveUniforms()
+            u.view = SIMD4(1600, 900, 0, 0)
+            move.apply(to: &u, at: time)
+            return u
+        }
+        let first = frame(enter, 100)
+        precondition(abs(first.view.x - 768) < 0.001 && abs(first.view.y - 513) < 0.001)
+        precondition(abs(first.framing.y * first.view.y - 512) < 0.001)
+        precondition(abs(first.framing.x * first.view.y + 54) < 0.001)
+        let full = frame(enter, 101)
+        precondition(full.view == SIMD4(1600, 900, 0, 0) && full.framing == SIMD4(0.15, 0, 0, 0))
+        precondition(frame(exit, 102).framing == first.framing)
+        var last: CGFloat = 0
+        for i in 0...fps {
+            let time = 100 + Double(i) / Double(fps)
+            let p = enter.progress(at: time)
+            precondition(p >= last && p <= 1)
+            last = p
+            let reverse = WaveTransition(home: home, start: time, duration: 0.38, from: p, to: 0)
+            let a = frame(enter, time), b = frame(reverse, time)
+            precondition(a.view == b.view && a.framing == b.framing, "Escape must not jump")
         }
     }
 

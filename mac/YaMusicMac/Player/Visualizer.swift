@@ -1,7 +1,18 @@
 import AppKit
 import SwiftUI
 
-/// Keep the browsing window and its navigation stack intact while AppKit presents the wave.
+/// A display-sized window on the current Space. AppKit's native full-screen animation
+/// snapshots the window, which would freeze the wave while the desktop slides away.
+private final class VisualizerWindow: NSWindow {
+    let wave = WaveLayerView(frame: .zero)
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    // Borderless windows have no standard close button to perform the action.
+    var onClose: (() -> Void)?
+    override func performClose(_ sender: Any?) { onClose?() }
+}
+
 @Observable
 final class WindowState: NSObject, NSWindowDelegate {
     static let autoHideControlsKey = "ym.visualizer.autoHideControls"
@@ -9,8 +20,10 @@ final class WindowState: NSObject, NSWindowDelegate {
     var visible = true
     let wave = WaveLayerView(frame: .zero)
     var palette: [Color] = []
-    private var visualizer: NSWindow?
-    var visualizerVisible = false
+    private var visualizer: VisualizerWindow?
+    private var previousPresentation: NSApplication.PresentationOptions?
+    private(set) var visualizerVisible = false
+    private(set) var expanded = false
 
     func toggleVisualizer(app: AppModel) {
         if visualizer != nil {
@@ -18,47 +31,117 @@ final class WindowState: NSObject, NSWindowDelegate {
             return
         }
 
-        let screen = NSApp.mainWindow?.screen ?? NSScreen.main
-        let view = Visualizer()
+        guard let screen = NSApp.mainWindow?.screen ?? NSScreen.main else { return }
+        let window = VisualizerWindow(contentRect: screen.frame, styleMask: [.borderless, .closable],
+                                      backing: .buffered, defer: false)
+        window.title = "Визуализатор"
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.animationBehavior = .none
+        window.collectionBehavior = .fullScreenAuxiliary
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.delegate = self
+        window.onClose = { [weak self] in self?.closeVisualizer() }
+        window.wave.inheritMotion(from: wave)
+        window.wave.layer?.isOpaque = false
+        window.wave.layer?.backgroundColor = nil
+        let view = Visualizer(surface: window.wave)
             .environment(app)
             .environment(app.player)
             .environment(app.settings)
             .environment(self)
             .preferredColorScheme(.dark)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
-                              styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
-                              backing: .buffered, defer: false, screen: screen)
-        window.title = "Визуализатор"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.backgroundColor = .black
-        window.collectionBehavior = .fullScreenPrimary
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        window.contentView = NSHostingView(rootView: view)
-        window.center()
         visualizer = window
+        visualizerVisible = true
+        window.contentView = NSHostingView(rootView: view)
         window.makeKeyAndOrderFront(nil)
-        visualizerVisible = window.occlusionState.contains(.visible)
-        window.toggleFullScreen(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        animate(window, opening: true)
     }
 
     var visualizerIsKey: Bool { visualizer?.isKeyWindow == true }
 
-    func closeVisualizer() { visualizer?.close() }
+    func closeVisualizer() {
+        guard let visualizer, expanded else { return }
+        wave.inheritMotion(from: visualizer.wave)
+        animate(visualizer, opening: false)
+    }
 
-    func windowDidExitFullScreen(_ notification: Notification) {
-        closeVisualizer()
+    private func animate(_ window: VisualizerWindow, opening: Bool) {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let now = CACurrentMediaTime()
+        let current = window.wave.transition
+        let home = current?.home ?? homeFrame(in: window)
+        let progress = current?.progress(at: now) ?? 1
+        let matched = !reduce && home != nil && WaveMetal.shared != nil
+        let duration = matched ? (opening ? 0.48 : 0.38 * max(0.25, progress)) : 0.18
+        if matched, let home {
+            window.wave.beginTransition(WaveTransition(home: home, start: opening ? nil : now, duration: duration,
+                                                       from: opening ? 0 : progress, to: opening ? 1 : 0))
+        }
+        expanded = opening
+        if opening && matched {
+            window.alphaValue = 1
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            // Keep the wave opaque until it has almost reached its original position.
+            context.timingFunction = matched ? CAMediaTimingFunction(controlPoints: 0.88, 0, 0.96, 0.06)
+                                             : CAMediaTimingFunction(name: .easeInEaseOut)
+            window.animator().alphaValue = opening ? 1 : 0
+        } completionHandler: { [weak window] in
+            guard !opening else { return }
+            Task { @MainActor in window?.close() }
+        }
+    }
+
+    private func homeFrame(in window: NSWindow) -> CGRect? {
+        guard let home = wave.window, home.screen == window.screen, !wave.visibleRect.isEmpty,
+              home.isVisible, !home.isMiniaturized, wave.bounds.width > 1, wave.bounds.height > 1 else { return nil }
+        let rect = home.convertToScreen(wave.convert(wave.bounds, to: nil))
+        let screen = window.frame
+        guard screen.contains(CGPoint(x: rect.midX, y: rect.maxY - 0.35 * rect.height)) else { return nil }
+        return CGRect(x: (rect.minX - screen.minX) / screen.width, y: (screen.maxY - rect.maxY) / screen.height,
+                      width: rect.width / screen.width, height: rect.height / screen.height)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        previousPresentation = NSApp.presentationOptions
+        NSApp.presentationOptions = [.autoHideDock, .autoHideMenuBar]
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        restorePresentation()
+    }
+
+    private func restorePresentation() {
+        if let previousPresentation { NSApp.presentationOptions = previousPresentation }
+        previousPresentation = nil
+        NSCursor.setHiddenUntilMouseMoves(false)
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        guard let visualizer, let screen = visualizer.screen, screen.frame != visualizer.frame else { return }
+        visualizer.setFrame(screen.frame, display: true)
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        visualizerVisible = visualizer?.occlusionState.contains(.visible) == true
     }
 
     func windowWillClose(_ notification: Notification) {
-        NSCursor.setHiddenUntilMouseMoves(false)
+        restorePresentation()
         visualizerVisible = false
+        expanded = false
         visualizer = nil
     }
 }
 
 private struct Visualizer: View {
+    let surface: WaveLayerView
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
     @Environment(WindowState.self) private var window
@@ -69,13 +152,17 @@ private struct Visualizer: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black
-            WaveBackdrop(active: window.visualizerVisible, verticalOffset: 0.15)
+            WaveBackdrop(active: window.visualizerVisible, visualizerSurface: surface)
             controls
                 .opacity(controlsShown ? 1 : 0)
                 .allowsHitTesting(controlsShown)
                 .animation(reduceMotion ? nil : .easeInOut(duration: controlsShown ? 0.18 : 0.5),
                            value: controlsShown)
+                .offset(y: window.expanded || reduceMotion ? 0 : 14)
+                .opacity(window.expanded ? 1 : 0)
+                .animation(reduceMotion ? nil : window.expanded
+                           ? .easeOut(duration: 0.26).delay(0.16) : .easeIn(duration: 0.13),
+                           value: window.expanded)
         }
         .ignoresSafeArea()
         .contentShape(.rect)
@@ -83,8 +170,6 @@ private struct Visualizer: View {
             if autoHide, case .active = phase { reveal() }
         }
         .onTapGesture { if autoHide { reveal() } }
-        .onExitCommand { window.closeVisualizer() }
-        .background(WindowObserver { window.visualizerVisible = $0 })
         .onChange(of: autoHide) { reveal() }
         .onChange(of: player.isPlaying, initial: true) { reveal() }
         .onChange(of: player.current?.id) { reveal() }
@@ -140,6 +225,7 @@ private struct Visualizer: View {
                 Image(systemName: "arrow.down.right.and.arrow.up.left")
                     .frame(width: 44, height: 44)
             }
+            .keyboardShortcut(.cancelAction)
             .help("Закрыть визуализатор (Esc)")
             .accessibilityLabel("Закрыть визуализатор")
             .frame(maxWidth: .infinity, alignment: .trailing)
