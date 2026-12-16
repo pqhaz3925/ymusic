@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::models::rotor::Sequence;
-use crate::models::search::SearchResult;
+use crate::models::search::{Search, SearchResult};
 
 use futures_util::stream::{self, StreamExt};
 use serde::de::DeserializeOwned;
@@ -336,6 +336,24 @@ fn seq_tracks(seq: Option<&[Sequence]>) -> Vec<FfiTrack> {
 
 fn results_of<T: DeserializeOwned>(r: &Option<SearchResult>) -> Vec<T> {
     r.as_ref().map(|r| r.results.iter().filter_map(from_json::<T>).collect()).unwrap_or_default()
+}
+
+fn map_search(s: &Search) -> FfiSearch {
+    let best = s.best.as_ref().and_then(|b| item_from_typed(b.r#type.as_deref()?, b.result.as_ref()?));
+    FfiSearch {
+        best,
+        tracks: results_of::<Track>(&s.tracks).iter().filter_map(map_track).collect(),
+        albums: results_of::<Album>(&s.albums).iter().filter_map(map_album).collect(),
+        artists: results_of::<Artist>(&s.artists).iter().filter_map(map_artist).collect(),
+        playlists: results_of::<Playlist>(&s.playlists).iter().filter_map(map_playlist).collect(),
+    }
+}
+
+impl FfiSearch {
+    fn is_empty(&self) -> bool {
+        self.best.is_none() && self.tracks.is_empty() && self.albums.is_empty()
+            && self.artists.is_empty() && self.playlists.is_empty()
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -734,18 +752,16 @@ impl YmClient {
     }
 
     pub async fn search(&self, query: String) -> Result<FfiSearch, FfiError> {
-        let s = self.inner.search(&query, false, "all", 0, true).await?.unwrap_or_default();
-        let best = s.best.as_ref().and_then(|b| {
-            let kind = b.r#type.as_deref()?;
-            item_from_typed(kind, b.result.as_ref()?)
-        });
-        Ok(FfiSearch {
-            best,
-            tracks: results_of::<Track>(&s.tracks).iter().filter_map(map_track).collect(),
-            albums: results_of::<Album>(&s.albums).iter().filter_map(map_album).collect(),
-            artists: results_of::<Artist>(&s.artists).iter().filter_map(map_artist).collect(),
-            playlists: results_of::<Playlist>(&s.playlists).iter().filter_map(map_playlist).collect(),
-        })
+        // Autocorrection can replace an exact artist name (icegergert -> iceberger).
+        let s = self.inner.search(&query, true, "all", 0, true).await?.unwrap_or_default();
+        let results = map_search(&s);
+        if results.is_empty() {
+            if let Some(correction) = s.misspell_result.filter(|v| !v.is_empty() && v != &query) {
+                let retry = self.inner.search(&correction, true, "all", 0, true).await?.unwrap_or_default();
+                return Ok(map_search(&retry));
+            }
+        }
+        Ok(results)
     }
 
     pub async fn liked_tracks(&self) -> Result<Vec<FfiTrack>, FfiError> {
@@ -862,6 +878,34 @@ fn wave_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn search_preserves_artist_and_retries_only_empty_results() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let client = YmClient { inner: Client::with_options(None, &url, "ru").unwrap(), init: OnceCell::new() };
+        let server = std::thread::spawn(move || {
+            let artist = r#"{"misspellResult":"iceberger","artists":{"results":[{"id":11307507,"name":"ICEGERGERT"}]}}"#;
+            let empty = r#"{"misspellResult":"icegergert","tracks":{"results":[]}}"#;
+            for (query, body) in [("icegergert", artist), ("icegergerrt", empty), ("icegergert", artist)] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&socket).lines();
+                let request = lines.next().unwrap().unwrap();
+                assert!(request.contains(&format!("text={query}&")), "{request}");
+                assert!(request.contains("nocorrect=true"), "{request}");
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        for query in ["icegergert", "icegergerrt"] {
+            let results = client.search(query.into()).await.unwrap();
+            assert_eq!(results.artists[0].name, "ICEGERGERT");
+        }
+        server.join().unwrap();
+    }
 
     #[test]
     fn offline_skip_keeps_original_time_and_duration() {

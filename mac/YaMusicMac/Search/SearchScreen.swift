@@ -6,14 +6,13 @@ struct SearchScreen: View {
 
     @Environment(AppModel.self) private var app
     @State private var results: SearchResults?
-    @State private var resultsFor = ""
     @State private var failure: String?
 
     var body: some View {
         Group {
             if let results {
                 if isEmpty(results) {
-                    ContentUnavailableView.search(text: resultsFor)
+                    ContentUnavailableView.search(text: query)
                 } else {
                     content(results)
                 }
@@ -25,7 +24,7 @@ struct SearchScreen: View {
             }
         }
         .navigationTitle("Поиск")
-        .task(id: query) { await search() }
+        .task { await search() }
     }
 
     private func content(_ r: SearchResults) -> some View {
@@ -89,8 +88,11 @@ struct SearchScreen: View {
     }
 
     private func search() async {
+        // The parent keys this screen by query. Keep the results when navigating back.
+        guard results == nil else { return }
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
+        failure = nil
         // Debounce typing.
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled else { return }
@@ -98,8 +100,6 @@ struct SearchScreen: View {
             let r = try await app.service.search(q)
             guard !Task.isCancelled else { return }
             results = r
-            resultsFor = q
-            failure = nil
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             failure = error.localizedDescription

@@ -30,7 +30,12 @@ struct RootView: View {
                 detailRoot
                     .navigationDestination(for: Destination.self) { TrackListScreen(destination: $0) }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { PlayerBar() }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                PlayerBar { artist in
+                    if case .artist(let current) = path.last, current.id == artist.id { return }
+                    path.append(.artist(Artist(id: artist.id, name: artist.name)))
+                }
+            }
         }
         .searchable(text: $query, placement: .toolbar, prompt: "Треки, альбомы, исполнители")
         .onChange(of: selection) { path = []; query = "" }
@@ -60,7 +65,7 @@ struct RootView: View {
         if !app.isSignedIn {
             SignedOutView()
         } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-            SearchScreen(query: query)
+            SearchScreen(query: query).id(query)
         } else {
             switch selection ?? .home {
             case .home: HomeScreen()

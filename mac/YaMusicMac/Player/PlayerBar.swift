@@ -4,11 +4,12 @@ import SwiftUI
 /// Only `Scrubber` reads `player.elapsed`; everything else changes on track / state changes.
 struct PlayerBar: View {
     @Environment(Player.self) private var player
+    let openArtist: (ArtistRef) -> Void
 
     var body: some View {
         if player.current != nil || player.waveStationId != nil {
             HStack(spacing: 18) {
-                TrackInfo()
+                TrackInfo(openArtist: openArtist)
                     .frame(minWidth: 180, idealWidth: 260, maxWidth: 300, alignment: .leading)
                 VStack(spacing: 2) {
                     Transport()
@@ -16,7 +17,7 @@ struct PlayerBar: View {
                 }
                 .frame(maxWidth: 560)
                 StreamInfo()
-                    .frame(minWidth: 90, idealWidth: 130, maxWidth: 160, alignment: .trailing)
+                    .frame(minWidth: 125, idealWidth: 145, maxWidth: 185, alignment: .trailing)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -32,6 +33,7 @@ struct PlayerBar: View {
 private struct TrackInfo: View {
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var app
+    let openArtist: (ArtistRef) -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -41,7 +43,7 @@ private struct TrackInfo: View {
                 Text(player.current?.fullTitle ?? "Подбираем музыку…")
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
-                Text(player.current?.artistLine ?? " ")
+                ArtistLine(artists: player.current?.artists ?? [], openArtist: openArtist)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -56,6 +58,54 @@ private struct TrackInfo: View {
                 .buttonStyle(.borderless)
                 .help(liked ? "Убрать из «Мне нравится»" : "Мне нравится")
             }
+        }
+    }
+}
+
+private struct ArtistLine: View {
+    let artists: [ArtistRef]
+    let openArtist: (ArtistRef) -> Void
+    @State private var hovered: ArtistRef?
+
+    var body: some View {
+        if let first = artists.first {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
+                        if index > 0 { Text(", ") }
+                        name(artist)
+                    }
+                }
+                HStack(spacing: 4) {
+                    name(first)
+                    if artists.count > 1 {
+                        Menu("+\(artists.count - 1)") {
+                            ForEach(Array(artists.dropFirst().enumerated()), id: \.offset) { _, artist in
+                                Button(artist.name) { openArtist(artist) }
+                                    .disabled(artist.id.isEmpty)
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+                }
+            }
+        } else {
+            Text(" ")
+        }
+    }
+
+    @ViewBuilder
+    private func name(_ artist: ArtistRef) -> some View {
+        if artist.id.isEmpty {
+            Text(artist.name)
+        } else {
+            Button { openArtist(artist) } label: {
+                Text(artist.name).underline(hovered == artist)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 ? artist : nil }
+            .help("Открыть страницу исполнителя \(artist.name)")
         }
     }
 }
