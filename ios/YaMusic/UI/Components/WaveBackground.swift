@@ -27,6 +27,9 @@ struct WaveBackground: View {
         Color(red: 1.00, green: 0.38, blue: 0.42),
     ]
 
+    #if os(iOS)
+    @Environment(\.scenePhase) private var phoneScene
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.self) private var environment
     @Environment(Player.self) private var player: Player?
@@ -44,10 +47,19 @@ struct WaveBackground: View {
         .accessibilityHidden(true)
     }
 
+    // A CarPlay scene may keep the process active after the phone locks.
+    private var visible: Bool {
+        #if os(iOS)
+        active && phoneScene == .active
+        #else
+        active
+        #endif
+    }
+
     private var config: WaveConfig {
         WaveConfig(isPlaying: isPlaying,
                    palette: resolvedPalette,
-                   active: active,
+                   active: visible,
                    motion: settings?.waveMotion ?? .full,
                    reduceMotion: reduceMotion,
                    touch: externalTouch,

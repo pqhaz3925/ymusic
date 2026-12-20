@@ -1667,6 +1667,9 @@ final class Player {
 
     /// State changes only; the system keeps time by itself in between.
     private func publishNowPlaying() {
+        #if CARPLAY
+        nowPlaying.useWaveArtwork = WaveTuning.isMyWave(waveStationId) && settings.waveMotion != .still
+        #endif
         nowPlaying.update(track: current, elapsed: position, duration: duration,
                           playing: isPlaying && !buffering)
     }

@@ -70,6 +70,8 @@ scripts/deploy-ios.sh --launch   # Установка на подключённ�
 
 Войдите через OAuth Яндекса в приложении. Проект независимый и не связан с Яндексом. Доступ к полным трекам, высокому качеству и загрузкам зависит от подписки Плюс.
 
+[Версия для CarPlay](docs/carplay.md) использует тот же плеер, что и приложение на iPhone. Команда `scripts/build-carplay.sh` собирает приложение без подписи и проверяет его содержимое. Для установки нужен профиль с разрешением Apple на CarPlay Audio.
+
 ## Разработка
 
 [Ядро на Rust](core/) — порт [MarshalX/yandex-music-api](https://github.com/MarshalX/yandex-music-api) с интерфейсом UniFFI. У приложений для [iPhone](ios/) и [Mac](mac/) общие [плеер и хранилище](ios/YaMusic/Core/), анализатор звука и [шейдер Metal](ios/YaMusic/Resources/Shaders/WaveBlob.metal). Подробнее об [архитектуре](CLAUDE.md).

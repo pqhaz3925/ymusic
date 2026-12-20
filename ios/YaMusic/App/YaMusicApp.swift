@@ -2,7 +2,9 @@ import SwiftUI
 
 @main
 struct YaMusicApp: App {
-    @State private var app = AppModel()
+    // A car scene can connect before the first phone window exists.
+    static let model = AppModel()
+    @State private var app = model
 
     var body: some Scene {
         WindowGroup {

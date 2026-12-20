@@ -40,6 +40,7 @@ targets:
       - path: YaMusic
         excludes:
           - Core/Generated
+          - Resources/Info.plist
     dependencies:
       - target: YmBindings
         embed: false

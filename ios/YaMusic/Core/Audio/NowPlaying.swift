@@ -23,6 +23,9 @@ final class NowPlaying {
         var dislike: @MainActor () -> Void
     }
 
+    #if CARPLAY
+    var useWaveArtwork = false
+    #endif
     private var artworkTrackId: String?
     private var artwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
@@ -86,6 +89,11 @@ final class NowPlaying {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
+        #if CARPLAY
+        if useWaveArtwork, let artwork = WaveArtwork.animated {
+            d[MPNowPlayingInfoProperty1x1AnimatedArtwork] = artwork
+        }
+        #endif
         if artworkTrackId == track.id {
             if let artwork { d[MPMediaItemPropertyArtwork] = artwork }
         } else {

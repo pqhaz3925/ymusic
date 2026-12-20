@@ -70,6 +70,8 @@ scripts/deploy-ios.sh --launch   # Connected iPhone
 
 Sign in with Yandex OAuth inside the app. This independent project has no affiliation with Yandex. Full tracks, high quality and downloads depend on your account’s Plus subscription.
 
+The optional [CarPlay Audio build](docs/carplay.md) uses the same iPhone player. Run `scripts/build-carplay.sh` for an unsigned device build and bundle checks. Signing requires an Apple-approved CarPlay Audio profile.
+
 ## Development
 
 The [Rust core](core/) ports [MarshalX/yandex-music-api](https://github.com/MarshalX/yandex-music-api) and exposes it through UniFFI. The [iPhone app](ios/) and [Mac app](mac/) share [playback and storage](ios/YaMusic/Core/), the audio analyser and the [Metal shader](ios/YaMusic/Resources/Shaders/WaveBlob.metal). See [architecture notes](CLAUDE.md).

@@ -1,0 +1,22 @@
+include:
+  - project.yml
+name: YaMusicCarPlay
+targets:
+  YaMusic:
+    sources:
+      - path: CarPlay
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: CarPlay/YaMusic.entitlements
+        CODE_SIGN_STYLE: Manual
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CARPLAY"
+    info:
+      path: build/CarPlay-Info.plist
+      properties:
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: CarPlay
+                UISceneDelegateClassName: "$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate"
