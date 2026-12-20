@@ -110,6 +110,15 @@ final class WindowState: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        // Presentation options apply to the entire desktop. On a second display,
+        // toggling them on key changes hides the primary Dock and can steal focus back.
+        guard let visualizer else { return }
+        if NSScreen.screens.count > 1 {
+            if let screen = visualizer.screen, screen.visibleFrame != screen.frame {
+                visualizer.level = .init(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+            }
+            return
+        }
         previousPresentation = NSApp.presentationOptions
         NSApp.presentationOptions = [.autoHideDock, .autoHideMenuBar]
     }
@@ -119,6 +128,7 @@ final class WindowState: NSObject, NSWindowDelegate {
     }
 
     private func restorePresentation() {
+        if let visualizer, visualizer.level != .normal { visualizer.level = .normal }
         if let previousPresentation { NSApp.presentationOptions = previousPresentation }
         previousPresentation = nil
         NSCursor.setHiddenUntilMouseMoves(false)
