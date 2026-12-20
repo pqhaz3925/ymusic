@@ -8,6 +8,13 @@ private final class VisualizerWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    // Cover this display's menu bar for the lifetime of the visualizer, even
+    // when the user is working on another display. Never move keyboard focus.
+    func updateLevel(for screen: NSScreen) {
+        level = NSScreen.screens.count > 1 && screen.visibleFrame != screen.frame
+            ? .init(rawValue: NSWindow.Level.mainMenu.rawValue + 1) : .normal
+    }
+
     // Borderless windows have no standard close button to perform the action.
     var onClose: (() -> Void)?
     override func performClose(_ sender: Any?) { onClose?() }
@@ -41,6 +48,7 @@ final class WindowState: NSObject, NSWindowDelegate {
         window.hasShadow = false
         window.animationBehavior = .none
         window.collectionBehavior = .fullScreenAuxiliary
+        window.updateLevel(for: screen)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.delegate = self
@@ -112,13 +120,7 @@ final class WindowState: NSObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         // Presentation options apply to the entire desktop. On a second display,
         // toggling them on key changes hides the primary Dock and can steal focus back.
-        guard let visualizer else { return }
-        if NSScreen.screens.count > 1 {
-            if let screen = visualizer.screen, screen.visibleFrame != screen.frame {
-                visualizer.level = .init(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
-            }
-            return
-        }
+        guard NSScreen.screens.count == 1 else { return }
         previousPresentation = NSApp.presentationOptions
         NSApp.presentationOptions = [.autoHideDock, .autoHideMenuBar]
     }
@@ -128,15 +130,15 @@ final class WindowState: NSObject, NSWindowDelegate {
     }
 
     private func restorePresentation() {
-        if let visualizer, visualizer.level != .normal { visualizer.level = .normal }
         if let previousPresentation { NSApp.presentationOptions = previousPresentation }
         previousPresentation = nil
         NSCursor.setHiddenUntilMouseMoves(false)
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
-        guard let visualizer, let screen = visualizer.screen, screen.frame != visualizer.frame else { return }
-        visualizer.setFrame(screen.frame, display: true)
+        guard let visualizer, let screen = visualizer.screen else { return }
+        visualizer.updateLevel(for: screen)
+        if screen.frame != visualizer.frame { visualizer.setFrame(screen.frame, display: true) }
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
