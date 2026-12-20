@@ -49,6 +49,7 @@ targets:
       - path: ../ios/YaMusic/UI/Components/CoverImage.swift
       - path: ../ios/YaMusic/UI/Components/CoverPalette.swift
       - path: ../ios/YaMusic/UI/Components/Theme.swift
+      - path: ../ios/YaMusic/UI/Search/CatalogResults.swift
       - path: ../ios/YaMusic/Resources/Shaders
       # Mac-only UI.
       - path: YaMusicMac

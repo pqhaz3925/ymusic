@@ -31,7 +31,7 @@ protocol MusicService: Sendable {
     /// Resolve a stream at (up to) `quality`. `codecs` narrows what the server may answer
     /// with; empty = anything. The URL is signed and short-lived: resolve again, don't store.
     func stream(for track: Track, quality: AudioQuality, codecs: [String]) async throws -> StreamSource
-    func search(_ query: String) async throws -> SearchResults
+    func search(_ query: String, scope: SearchScope, page: UInt32) async throws -> SearchPage
     func likedTracks() async throws -> [Track]
     /// Ids only, newest first. Cheap; used to paint hearts.
     func likedIds() async throws -> [String]
@@ -117,9 +117,12 @@ struct MockMusicService: MusicService {
         return StreamSource(url: URL(string: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-\(n).mp3")!,
                             codec: "mp3", bitrateKbps: 192, quality: min(quality, .hq))
     }
-    func search(_ query: String) async throws -> SearchResults {
+    func search(_ query: String, scope: SearchScope, page: UInt32) async throws -> SearchPage {
+        guard page == 0, scope == .all || scope == .track else {
+            return SearchPage(results: SearchResults())
+        }
         let t = Self.sampleTracks.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.artistLine.localizedCaseInsensitiveContains(query) }
-        return SearchResults(best: t.first.map(ShelfItem.track), tracks: t)
+        return SearchPage(results: SearchResults(best: scope == .all ? t.first.map(ShelfItem.track) : nil, tracks: t))
     }
     func likedTracks() async throws -> [Track] { Self.sampleTracks }
     func likedIds() async throws -> [String] { Self.sampleTracks.map(\.id) }

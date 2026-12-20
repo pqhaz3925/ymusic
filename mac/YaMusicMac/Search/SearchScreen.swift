@@ -1,109 +1,90 @@
 import SwiftUI
 
-/// The best match determines which section leads the toolbar search results.
 struct SearchScreen: View {
     let query: String
 
-    @Environment(AppModel.self) private var app
-    @State private var results: SearchResults?
-    @State private var failure: String?
-
     var body: some View {
-        Group {
-            if let results {
-                if isEmpty(results) {
-                    ContentUnavailableView.search(text: query)
+        CatalogResults(query: query) { results, scope in
+            VStack(alignment: .leading, spacing: 26) {
+                if scope == .all {
+                    overview(results)
+                } else if scope == .track {
+                    trackRows(results.tracks)
                 } else {
-                    content(results)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.card), spacing: 16)],
+                              alignment: .leading, spacing: 20) {
+                        ForEach(results.artists) { artist in
+                            NavigationLink(value: Destination.artist(artist)) { ShelfCard(item: .artist(artist)) }
+                        }
+                        ForEach(results.albums) { album in
+                            NavigationLink(value: Destination.album(album)) { ShelfCard(item: .album(album)) }
+                        }
+                        ForEach(results.playlists) { playlist in
+                            NavigationLink(value: Destination.playlist(playlist)) { ShelfCard(item: .playlist(playlist)) }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, Layout.gutter)
                 }
-            } else if let failure {
-                ContentUnavailableView("Поиск не удался", systemImage: "exclamationmark.magnifyingglass",
-                                       description: Text(failure))
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .navigationTitle("Поиск")
-        .task { await search() }
     }
-
-    private func content(_ r: SearchResults) -> some View {
-        let bestTrack: Track? = if case .track(let t) = r.best { t } else { nil }
-        let tracks = Array(Self.bestFirst(r.tracks, bestTrack).prefix(12))
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                // The API's best match decides what leads: an artist / album / playlist shelf
-                // goes above the tracks (with the match first in it), a track tops the list.
-                if let lead = Self.leadingShelf(r) { shelf(lead, r) }
-                if !tracks.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Треки").font(.title2.bold()).padding(.horizontal, Layout.gutter)
-                        VStack(spacing: 0) {
-                            ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
-                                CompactTrackRow(track: t, index: i, all: tracks)
-                            }
-                        }
-                        .padding(.horizontal, Layout.gutter - 8)
-                    }
-                }
-                ForEach(ShelfKind.allCases.filter { $0 != Self.leadingShelf(r) }, id: \.self) { shelf($0, r) }
-            }
-            .padding(.vertical, 20)
-        }
-    }
-
-    private enum ShelfKind: CaseIterable { case artists, albums, playlists }
 
     @ViewBuilder
-    private func shelf(_ kind: ShelfKind, _ r: SearchResults) -> some View {
-        let (title, found): (String, [ShelfItem]) = switch kind {
-        case .artists: ("Исполнители", r.artists.map(ShelfItem.artist))
-        case .albums: ("Альбомы", r.albums.map(ShelfItem.album))
-        case .playlists: ("Плейлисты", r.playlists.map(ShelfItem.playlist))
+    private func overview(_ r: SearchResults) -> some View {
+        // The core includes the best item at the head of its category.
+        let artists = r.artists.map(ShelfItem.artist).filter { $0.id != r.best?.id }
+        let albums = r.albums.map(ShelfItem.album)
+        let playlists = r.playlists.map(ShelfItem.playlist)
+        if case .artist(let artist) = r.best {
+            NavigationLink(value: Destination.artist(artist)) {
+                HStack(spacing: 18) {
+                    CoverImage(url: artist.coverURL(400), cornerRadius: 44)
+                        .frame(width: 88, height: 88)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Исполнитель").font(.callout.weight(.medium)).foregroundStyle(Theme.accent)
+                        Text(artist.name).font(.largeTitle.bold()).lineLimit(2)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary).padding(.trailing, 10)
+                }
+                .padding(14)
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
+                .background {
+                    GeometryReader { bounds in
+                        CoverImage(url: artist.coverURL(400))
+                            .frame(width: bounds.size.width, height: bounds.size.height)
+                            .blur(radius: 40)
+                            .opacity(0.48)
+                            .clipShape(.rect(cornerRadius: 22))
+                    }
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, Layout.gutter)
         }
-        let best = r.best.flatMap { Self.kind(of: $0) == kind ? $0 : nil }
-        let items = Self.bestFirst(found, best)
-        if !items.isEmpty { CoverShelf(title: title, items: items) }
-    }
-
-    private static func kind(of item: ShelfItem) -> ShelfKind? {
-        switch item {
-        case .artist: .artists
-        case .album: .albums
-        case .playlist: .playlists
-        case .track: nil
+        if case .album = r.best { CoverShelf(title: "Альбомы", items: albums) }
+        if case .playlist = r.best { CoverShelf(title: "Плейлисты", items: playlists) }
+        if !r.tracks.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Треки").font(.title2.bold()).padding(.horizontal, Layout.gutter)
+                trackRows(Array(r.tracks.prefix(12)))
+            }
         }
+        if !artists.isEmpty { CoverShelf(title: "Исполнители", items: artists) }
+        if !albums.isEmpty, albums.first?.id != r.best?.id { CoverShelf(title: "Альбомы", items: albums) }
+        if !playlists.isEmpty, playlists.first?.id != r.best?.id { CoverShelf(title: "Плейлисты", items: playlists) }
     }
 
-    private static func leadingShelf(_ r: SearchResults) -> ShelfKind? { r.best.flatMap(kind(of:)) }
-
-    /// `list` with `best` moved (or added) to the front.
-    private static func bestFirst<T: Identifiable>(_ list: [T], _ best: T?) -> [T] {
-        guard let best, list.first?.id != best.id else { return list }
-        return [best] + list.filter { $0.id != best.id }
-    }
-
-    private func isEmpty(_ r: SearchResults) -> Bool {
-        r.best == nil && r.tracks.isEmpty && r.albums.isEmpty && r.artists.isEmpty && r.playlists.isEmpty
-    }
-
-    private func search() async {
-        // The parent keys this screen by query. Keep the results when navigating back.
-        guard results == nil else { return }
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return }
-        failure = nil
-        // Debounce typing.
-        try? await Task.sleep(for: .milliseconds(350))
-        guard !Task.isCancelled else { return }
-        do {
-            let r = try await app.service.search(q)
-            guard !Task.isCancelled else { return }
-            results = r
-        } catch {
-            guard !Task.isCancelled, !(error is CancellationError) else { return }
-            failure = error.localizedDescription
+    private func trackRows(_ tracks: [Track]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
+                CompactTrackRow(track: t, index: i, all: tracks)
+            }
         }
+        .padding(.horizontal, Layout.gutter - 8)
     }
 }
 

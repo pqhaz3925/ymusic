@@ -8,11 +8,8 @@ struct SearchView: View {
     @Environment(TrackStore.self) private var store
 
     @State private var query = ""
-    @State private var results: SearchResults?
-    @State private var failure: String?
-    @State private var isSearching = false
+    @State private var successfulQuery: String?
     @State private var recents: [String] = RecentQueries.load()
-    @State private var searchTask: Task<Void, Never>?
     /// Listening history, newest first, one entry per track.
     @State private var history: [Track] = []
     @State private var historyLoadedAt: Date?
@@ -24,66 +21,55 @@ struct SearchView: View {
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                if trimmedQuery.isEmpty {
-                    if app.isOffline {
-                        offlineState
-                    } else {
-                        recentQueriesSection
+        Group {
+            if !trimmedQuery.isEmpty && !app.isOffline {
+                CatalogResults(query: trimmedQuery, onSuccess: { successfulQuery = $0 }) { results, scope in
+                    VStack(alignment: .leading, spacing: 22) {
+                        resultContent(results, scope: scope)
                     }
-                    recentlyPlayedSection
-                    if !app.isOffline && recents.isEmpty && history.isEmpty {
-                        EmptyStateView(icon: "magnifyingglass", title: "Что послушаем?",
-                                       subtitle: "Найдите треки, альбомы и исполнителей.")
-                    }
-                } else if app.isOffline {
-                    offlineState
-                } else if let failure, results == nil {
-                    CollectionErrorView(message: failure) { scheduleSearch(query, debounce: false) }
-                } else if isSearching && results == nil {
-                    ProgressView()
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 80)
-                } else if let r = results {
-                    VStack(alignment: .leading, spacing: 22) { resultContent(r) }
-                        // Results of the previous query while the next one loads.
-                        .opacity(isSearching ? 0.5 : 1)
-                        .animation(.easeOut(duration: 0.15), value: isSearching)
-                } else {
-                    EmptyStateView(icon: "magnifyingglass", title: "Ничего не найдено",
-                                   subtitle: "Попробуйте другой запрос.")
+                    .padding(.horizontal, Theme.gutter)
                 }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        if app.isOffline { offlineState }
+                        if trimmedQuery.isEmpty {
+                            if !app.isOffline { recentQueriesSection }
+                            recentlyPlayedSection
+                            if !app.isOffline && recents.isEmpty && history.isEmpty {
+                                EmptyStateView(icon: "magnifyingglass", title: "Что послушаем?",
+                                               subtitle: "Найдите треки, альбомы и исполнителей.")
+                            }
+                        }
+                    }
+                    .padding(.horizontal, Theme.gutter)
+                    .padding(.top, 4)
+                    .padding(.bottom, 24)
+                }
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.immediately)
             }
-            .padding(.horizontal, Theme.gutter)
-            .padding(.top, 4)
-            .padding(.bottom, 24)
         }
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.immediately)
         .navigationTitle("Поиск")
         .navigationDestination(for: Destination.self) { DestinationView(destination: $0) }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: "Треки, альбомы, исполнители")
-        .onChange(of: query) { _, new in
-            scheduleSearch(new)
-            // Back to the empty screen: show what was played meanwhile.
-            if new.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Task { await loadHistory() } }
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
+        .onChange(of: trimmedQuery) {
+            successfulQuery = nil
+            if trimmedQuery.isEmpty { Task { await loadHistory() } }
         }
         .onChange(of: app.isSignedIn) {
             history = []
             historyLoadedAt = nil
-        }
-        .onChange(of: app.isOffline) { _, offline in
-            // Back online: run the query that was typed while offline.
-            if !offline { scheduleSearch(query, debounce: false) }
+            successfulQuery = nil
         }
         .onSubmit(of: .search) { remember(query) }
         .task { await loadHistory() }
         // Leaving for an album / artist / playlist (or another tab) after a search counts as
         // using it: most searches end with a tap on a result, not with the keyboard's Search.
-        .onDisappear { if let r = results, !isSearching, !isEmpty(r) { remember(query) } }
+        .onDisappear { if successfulQuery == trimmedQuery { remember(query) } }
     }
 
     // MARK: Sections
@@ -151,67 +137,67 @@ struct SearchView: View {
     }
 
     @ViewBuilder
-    private func resultContent(_ r: SearchResults) -> some View {
-        if isEmpty(r) {
-            EmptyStateView(icon: "magnifyingglass", title: "Ничего не найдено",
-                           subtitle: "Попробуйте другой запрос.")
-        } else {
-            // A best-match track is the card on top; don't repeat it as the first row.
-            let bestTrack: Track? = if case .track(let t) = r.best { t } else { nil }
-            let tracks = Array(r.tracks.filter { $0.id != bestTrack?.id }.prefix(20))
+    private func resultContent(_ r: SearchResults, scope: SearchScope) -> some View {
+        // The separate best card only appears in the overview.
+        let best = scope == .all ? r.best : nil
+        let tracks = scope == .all
+            ? Array(r.tracks.filter { ShelfItem.track($0).id != best?.id }.prefix(20))
+            : r.tracks
+        let artists = r.artists.filter { ShelfItem.artist($0).id != best?.id }
+        let albums = r.albums.filter { ShelfItem.album($0).id != best?.id }
+        let playlists = r.playlists.filter { ShelfItem.playlist($0).id != best?.id }
 
-            if let best = r.best {
-                BestResultCard(item: best) { t in
-                    remember(query)
-                    player.play([t] + tracks)
-                }
+        if let best {
+            BestResultCard(item: best) { t in
+                remember(query)
+                player.play([t] + tracks)
             }
+        }
 
-            if !tracks.isEmpty {
-                sectionTitle("Треки")
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
-                        TrackRow(track: t) {
-                            remember(query)
-                            player.play(tracks, startAt: i)
-                        }
+        if !tracks.isEmpty {
+            if scope == .all { sectionTitle("Треки") }
+            LazyVStack(spacing: 0) {
+                ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
+                    TrackRow(track: t) {
+                        remember(query)
+                        player.play(tracks, startAt: i)
                     }
                 }
             }
-            if !r.artists.isEmpty {
-                sectionTitle("Исполнители")
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                    ForEach(r.artists) { a in
-                        NavigationLink(value: Destination.artist(a)) {
-                            ShelfCard(title: a.name, subtitle: "Исполнитель",
-                                      url: a.coverURL(400), circular: true)
-                        }
-                        .buttonStyle(.plain)
+        }
+        if !artists.isEmpty {
+            if scope == .all { sectionTitle("Исполнители") }
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                ForEach(artists) { a in
+                    NavigationLink(value: Destination.artist(a)) {
+                        ShelfCard(title: a.name, subtitle: "Исполнитель",
+                                  url: a.coverURL(400), circular: true)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            if !r.albums.isEmpty {
-                sectionTitle("Альбомы")
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                    ForEach(r.albums) { a in
-                        NavigationLink(value: Destination.album(a)) {
-                            ShelfCard(title: a.title, subtitle: albumSubtitle(a),
-                                      url: a.coverURL(400), circular: false)
-                        }
-                        .buttonStyle(.plain)
+        }
+        if !albums.isEmpty {
+            if scope == .all { sectionTitle("Альбомы") }
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                ForEach(albums) { a in
+                    NavigationLink(value: Destination.album(a)) {
+                        ShelfCard(title: a.title, subtitle: albumSubtitle(a),
+                                  url: a.coverURL(400), circular: false)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            if !r.playlists.isEmpty {
-                sectionTitle("Плейлисты")
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                    ForEach(r.playlists) { p in
-                        NavigationLink(value: Destination.playlist(p)) {
-                            ShelfCard(title: p.title, subtitle: p.ownerName,
-                                      url: p.coverURL(400), circular: false)
-                        }
-                        .buttonStyle(.plain)
+        }
+        if !playlists.isEmpty {
+            if scope == .all { sectionTitle("Плейлисты") }
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                ForEach(playlists) { p in
+                    NavigationLink(value: Destination.playlist(p)) {
+                        ShelfCard(title: p.title, subtitle: p.ownerName,
+                                  url: p.coverURL(400), circular: false)
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -221,47 +207,11 @@ struct SearchView: View {
         Text(s).font(.title3.weight(.bold)).padding(.top, 4)
     }
 
-    private func isEmpty(_ r: SearchResults) -> Bool {
-        r.best == nil && r.tracks.isEmpty && r.albums.isEmpty && r.artists.isEmpty && r.playlists.isEmpty
-    }
-
     /// "Artist · 2024".
     private func albumSubtitle(_ a: Album) -> String {
         [a.artists.map(\.name).joined(separator: ", "), a.year.map(String.init) ?? ""]
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
-    }
-
-    // MARK: Search
-
-    private func scheduleSearch(_ raw: String, debounce: Bool = true) {
-        searchTask?.cancel()
-        let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty, !app.isOffline else {
-            withAnimation(.easeOut(duration: 0.15)) {
-                results = nil
-                failure = nil
-                isSearching = false
-            }
-            return
-        }
-        isSearching = true
-        searchTask = Task {
-            if debounce { try? await Task.sleep(for: .milliseconds(300)) }
-            guard !Task.isCancelled else { return }
-            do {
-                let r = try await app.service.search(q)
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.2)) { results = r }
-                failure = nil
-            } catch {
-                guard !Task.isCancelled, !(error is CancellationError) else { return }
-                // A failed request used to look like "nothing found".
-                results = nil
-                failure = CollectionText.loadError(error, offline: app.isOffline)
-            }
-            isSearching = false
-        }
     }
 
     private func remember(_ raw: String) {
@@ -341,8 +291,14 @@ private struct BestResultCard: View {
     private func card(title: String, subtitle: String?, url: URL?, kind: String,
                       circular: Bool = false) -> some View {
         HStack(spacing: 14) {
-            CoverImage(url: url, cornerRadius: circular ? 42 : 10)
-                .frame(width: 84, height: 84)
+            Group {
+                if circular && url == nil {
+                    ArtistMonogram(name: title)
+                } else {
+                    CoverImage(url: url, cornerRadius: circular ? 42 : 10)
+                }
+            }
+            .frame(width: 84, height: 84)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Лучший результат · \(kind)")
                     .font(.caption.weight(.semibold))
@@ -382,8 +338,14 @@ private struct ShelfCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CoverImage(url: url, cornerRadius: circular ? 999 : Theme.cornerRadius)
-                .aspectRatio(1, contentMode: .fit)
+            Group {
+                if circular && url == nil {
+                    ArtistMonogram(name: title)
+                } else {
+                    CoverImage(url: url, cornerRadius: circular ? 999 : Theme.cornerRadius)
+                }
+            }
+            .aspectRatio(1, contentMode: .fit)
             Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(1)

@@ -20,10 +20,23 @@ struct RootView: View {
     @State private var query = ""
     @State private var playlists: [Playlist] = []
 
+    private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    // Search temporarily replaces the sidebar selection. A click on the previous row
+    // should leave search too, even though its underlying selection hasn't changed.
+    private var sidebarSelection: Binding<SidebarItem?> {
+        Binding(get: { searchText.isEmpty ? selection : nil }, set: { item in
+            guard let item else { return }
+            selection = item
+            query = ""
+            path = []
+        })
+    }
+
     var body: some View {
         @Bindable var app = app
         NavigationSplitView {
-            Sidebar(selection: $selection, playlists: playlists)
+            Sidebar(selection: sidebarSelection, playlists: playlists)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
         } detail: {
             NavigationStack(path: $path) {
@@ -38,8 +51,9 @@ struct RootView: View {
             }
         }
         .searchable(text: $query, placement: .toolbar, prompt: "Треки, альбомы, исполнители")
+        .autocorrectionDisabled()
         .onChange(of: selection) { path = []; query = "" }
-        .onChange(of: query) { if !query.isEmpty { path = [] } }
+        .onChange(of: query) { path = [] }
         .sheet(isPresented: $app.showAuth) { SignInSheet() }
         .task(id: app.isSignedIn) { await loadPlaylists() }
         .background(WindowObserver { v in if windowState.visible != v { windowState.visible = v } })
@@ -64,8 +78,8 @@ struct RootView: View {
     private var detailRoot: some View {
         if !app.isSignedIn {
             SignedOutView()
-        } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-            SearchScreen(query: query).id(query)
+        } else if !searchText.isEmpty {
+            SearchScreen(query: searchText)
         } else {
             switch selection ?? .home {
             case .home: HomeScreen()
@@ -93,32 +107,114 @@ struct Sidebar: View {
     let playlists: [Playlist]
 
     @Environment(AppModel.self) private var app
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         List(selection: $selection) {
             Section {
-                Label("Главная", systemImage: "house").tag(SidebarItem.home)
-                Label("Мне нравится", systemImage: "heart").tag(SidebarItem.liked)
-                Label("История", systemImage: "clock").tag(SidebarItem.history)
+                shortcut(.home, "Главная", symbol: "house.fill", color: Theme.accent)
+                shortcut(.liked, "Мне нравится", symbol: "heart.fill", color: .pink)
+                shortcut(.history, "История", symbol: "clock.arrow.circlepath",
+                         color: Color(red: 0.69, green: 0.64, blue: 1))
             }
             if !playlists.isEmpty {
-                Section("Плейлисты") {
-                    ForEach(playlists) { p in
-                        Label(p.title, systemImage: "music.note.list")
-                            .lineLimit(1)
-                            .tag(SidebarItem.playlist(p.id))
-                    }
+                Section {
+                    ForEach(playlists) { playlist in playlistRow(playlist) }
+                } header: {
+                    Text("Плейлисты")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.secondaryText)
+                        .padding(.top, 6)
                 }
             }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            if !app.isSignedIn {
+            if app.isSignedIn {
+                settingsButton
+            } else {
                 Button("Войти в Яндекс Музыку") { app.showAuth = true }
                     .buttonStyle(AccentButtonStyle())
                     .padding(12)
             }
         }
+    }
+
+    private func shortcut(_ item: SidebarItem, _ title: String, symbol: String, color: Color) -> some View {
+        let selected = selection == item
+        let label = Text(title).font(.body.weight(selected ? .semibold : .medium)).lineLimit(1)
+        return HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(selected ? .black : color)
+                .frame(width: 32, height: 32)
+                .glassEffect(.regular.tint(selected ? color : color.opacity(0.18)), in: .rect(cornerRadius: 9))
+                .background(selected ? color : color.opacity(0.1), in: .rect(cornerRadius: 9))
+                .accessibilityHidden(true)
+            if item == .liked, !app.likedIds.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        label
+                        Spacer(minLength: 6)
+                        Text(app.likedIds.count.formatted())
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(Fmt.tracks(app.likedIds.count))
+                    }
+                    label
+                }
+            } else {
+                label
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .accessibilityElement(children: .combine)
+        .tag(item)
+    }
+
+    private func playlistRow(_ playlist: Playlist) -> some View {
+        HStack(spacing: 10) {
+            CoverImage(url: playlist.coverURL(100), cornerRadius: 7)
+                .frame(width: 32, height: 32)
+                .background {
+                    Image(systemName: "music.note.list")
+                        .foregroundStyle(Theme.accent)
+                        .accessibilityHidden(true)
+                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playlist.title).font(.body.weight(.medium))
+                if let detail = playlist.trackCount.map(Fmt.tracks) ?? playlist.ownerName, !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .help(playlist.title)
+        .accessibilityElement(children: .combine)
+        .tag(SidebarItem.playlist(playlist.id))
+    }
+
+    private var settingsButton: some View {
+        Button { openSettings() } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "gearshape").font(.title3).frame(width: 32)
+                Text("Настройки").fontWeight(.medium)
+                Spacer()
+                Text("⌘,").foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 8)
+            .frame(height: 36)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(10)
     }
 }
 

@@ -141,6 +141,22 @@ nonisolated struct PausedWrite: Codable, Sendable {
     }
 
     static func main() async throws {
+        var results = SearchResults()
+        precondition(results.isEmpty)
+        let first = Track(id: "1", title: "First")
+        let second = Track(id: "2", title: "Second")
+        let artist = Artist(id: "1", name: "Artist")
+        results.append(SearchResults(tracks: [first], artists: [artist]))
+        results.append(SearchResults(tracks: [first, second, second], artists: [artist]))
+        precondition(!results.isEmpty && results.tracks == [first, second] && results.artists == [artist])
+        let saved = Track(id: "3", title: "Test", artists: [.init(id: "9", name: "ICEGERGERT")])
+        let local = SearchResults.local(" icegergert ", scope: .all, tracks: [saved, saved],
+                                        artists: [], albums: [], playlists: [])
+        precondition(local.best?.id == "artist:9" && local.artists.count == 1 && local.tracks == [saved])
+        let partial = SearchResults.local("ice", scope: .artist, tracks: [saved], artists: [], albums: [], playlists: [])
+        precondition(partial.best == nil && partial.artists.count == 1 && partial.tracks.isEmpty)
+        print("PASS search pages retain queue order and deduplicate by category and ID")
+
         let app = AppModel()
         let defaults = UserDefaults.standard
         let a = app.service as! RustMusicService

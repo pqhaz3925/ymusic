@@ -267,3 +267,20 @@ struct DownloadsManagerBar: View {
         }
     }
 }
+
+/// Credits often have an ID and name but no portrait.
+struct ArtistMonogram: View {
+    let name: String
+
+    var body: some View {
+        Circle()
+            .fill(LinearGradient(colors: [.indigo, .purple.opacity(0.65)],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                Text(name.prefix(1).uppercased())
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.white)
+            }
+            .accessibilityHidden(true)
+    }
+}

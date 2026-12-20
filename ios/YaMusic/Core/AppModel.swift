@@ -22,7 +22,7 @@ final class AppModel {
     let player: Player
 
     /// Every callback and in-flight request belongs to exactly one login, even after A → B → A.
-    @ObservationIgnored private var accountGeneration = 0
+    private(set) var accountGeneration = 0
 
     /// Likes made while offline, flushed when the network is back. id -> desired state.
     @ObservationIgnored private var pendingLikes: [String: Bool] = [:]

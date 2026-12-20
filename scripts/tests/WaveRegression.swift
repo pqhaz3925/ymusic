@@ -57,7 +57,7 @@ final class Radio: MusicService {
         fatalError("test timed out")
     }
     func home() async throws -> HomeFeed { fatalError() }
-    func search(_ query: String) async throws -> SearchResults { fatalError() }
+    func search(_ query: String, scope: SearchScope, page: UInt32) async throws -> SearchPage { fatalError() }
     func likedTracks() async throws -> [Track] { [] }
     func likedIds() async throws -> [String] { [] }
     func setLiked(_ liked: Bool, track: Track) async throws {}

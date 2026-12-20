@@ -13,6 +13,7 @@ struct DestinationView: View {
     @State private var tracks: [Track] = []
     @State private var phase: ListLoadPhase = .loading
     @State private var refreshed = false
+    @State private var showingLibraryTracks = false
 
     private var isDownloads: Bool {
         if case .downloads = destination { return true }
@@ -35,6 +36,12 @@ struct DestinationView: View {
                                   count: list.isEmpty && phase == .loading ? nil : list.count)
                 DestinationActions(isDownloads: isDownloads, tracks: list)
                     .padding(.bottom, 16)
+                if showingLibraryTracks {
+                    Text("Из коллекции и истории")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 8)
+                }
                 content(list)
             }
             .padding(.horizontal, Theme.gutter)
@@ -97,7 +104,19 @@ struct DestinationView: View {
             tracks = cached
             phase = .loaded
         }
-        guard app.network.isOnline else {
+        if tracks.isEmpty, case .artist(let artist) = destination, !artist.id.isEmpty {
+            // Search can identify an artist from a track credit before a catalog page exists.
+            let library = store.downloaded + (app.cachedTracks(of: .liked) ?? []) + (app.cachedTracks(of: .history) ?? [])
+            var seen = Set<String>()
+            tracks = library.filter { track in
+                track.artists.contains { $0.id == artist.id } && seen.insert(track.id).inserted
+            }
+            if !tracks.isEmpty {
+                showingLibraryTracks = true
+                phase = .loaded
+            }
+        }
+        guard !app.isOffline else {
             if tracks.isEmpty {
                 phase = .failed(CollectionText.loadError(URLError(.notConnectedToInternet), offline: true))
             }
@@ -107,6 +126,7 @@ struct DestinationView: View {
         do {
             let fresh = try await app.tracks(of: destination)
             tracks = fresh
+            showingLibraryTracks = false
             phase = .loaded
             refreshed = true
         } catch {
@@ -172,7 +192,11 @@ private struct DestinationHeader: View {
         case .album(let a):
             CoverImage(url: a.coverURL(400), cornerRadius: 18)
         case .artist(let a):
-            CoverImage(url: a.coverURL(400), cornerRadius: 90)
+            if let url = a.coverURL(400) {
+                CoverImage(url: url, cornerRadius: 90)
+            } else {
+                ArtistMonogram(name: a.name)
+            }
         }
     }
 }

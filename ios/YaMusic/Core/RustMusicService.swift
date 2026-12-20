@@ -66,8 +66,15 @@ nonisolated final class RustMusicService: MusicService {
 
     func likedArtists() async throws -> [Artist] { try await client.likedArtists().map(Self.map) }
 
-    func search(_ query: String) async throws -> SearchResults {
-        let s = try await client.search(query: query)
+    func search(_ query: String, scope: SearchScope, page: UInt32) async throws -> SearchPage {
+        if scope == .all {
+            return SearchPage(results: Self.map(try await client.search(query: query)))
+        }
+        let batch = try await client.searchPage(query: query, kind: scope.rawValue, page: page)
+        return SearchPage(results: Self.map(batch.results), hasMore: batch.hasMore)
+    }
+
+    private static func map(_ s: FfiSearch) -> SearchResults {
         return SearchResults(best: s.best.flatMap(Self.map),
                              tracks: s.tracks.map(Self.map),
                              albums: s.albums.map(Self.map),

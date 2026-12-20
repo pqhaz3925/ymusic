@@ -465,6 +465,22 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
     typealias FfiType = Int64
     typealias SwiftType = Int64
@@ -596,6 +612,11 @@ public protocol YmClientProtocol: AnyObject, Sendable {
     
     func search(query: String) async throws  -> FfiSearch
     
+    /**
+     * Fetch one category without autocorrection, so subsequent pages use the same query.
+     */
+    func searchPage(query: String, kind: String, page: UInt32) async throws  -> FfiSearchPage
+
     func setDisliked(trackId: String, disliked: Bool) async throws 
     
     func setLiked(trackId: String, liked: Bool) async throws 
@@ -836,6 +857,25 @@ open func search(query: String)async throws  -> FfiSearch  {
         )
 }
     
+    /**
+     * Fetch one category without autocorrection, so subsequent pages use the same query.
+     */
+open func searchPage(query: String, kind: String, page: UInt32)async throws  -> FfiSearchPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_ymusic_core_fn_method_ymclient_search_page(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(query),FfiConverterString.lower(kind),FfiConverterUInt32.lower(page)
+                )
+            },
+            pollFunc: ffi_ymusic_core_rust_future_poll_rust_buffer,
+            completeFunc: ffi_ymusic_core_rust_future_complete_rust_buffer,
+            freeFunc: ffi_ymusic_core_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeFfiSearchPage_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+
 open func setDisliked(trackId: String, disliked: Bool)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -1522,6 +1562,60 @@ public func FfiConverterTypeFfiSearch_lift(_ buf: RustBuffer) throws -> FfiSearc
 #endif
 public func FfiConverterTypeFfiSearch_lower(_ value: FfiSearch) -> RustBuffer {
     return FfiConverterTypeFfiSearch.lower(value)
+}
+
+
+public struct FfiSearchPage: Equatable, Hashable {
+    public var results: FfiSearch
+    public var hasMore: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(results: FfiSearch, hasMore: Bool) {
+        self.results = results
+        self.hasMore = hasMore
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiSearchPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiSearchPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiSearchPage {
+        return
+            try FfiSearchPage(
+                results: FfiConverterTypeFfiSearch.read(from: &buf),
+                hasMore: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiSearchPage, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiSearch.write(value.results, into: &buf)
+        FfiConverterBool.write(value.hasMore, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSearchPage_lift(_ buf: RustBuffer) throws -> FfiSearchPage {
+    return try FfiConverterTypeFfiSearchPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSearchPage_lower(_ value: FfiSearchPage) -> RustBuffer {
+    return FfiConverterTypeFfiSearchPage.lower(value)
 }
 
 
@@ -2599,6 +2693,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ymusic_core_checksum_method_ymclient_search() != 25025) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ymusic_core_checksum_method_ymclient_search_page() != 42300) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ymusic_core_checksum_method_ymclient_set_disliked() != 55576) {

@@ -2,7 +2,7 @@
 //!
 //! The Swift side maps the `Ffi*` records into its own models (see `MusicService.swift`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::models::rotor::Sequence;
 use crate::models::search::{Search, SearchResult};
@@ -169,6 +169,12 @@ pub struct FfiSearch {
     pub albums: Vec<FfiAlbum>,
     pub artists: Vec<FfiArtist>,
     pub playlists: Vec<FfiPlaylist>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiSearchPage {
+    pub results: FfiSearch,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -342,15 +348,46 @@ fn results_of<T: DeserializeOwned>(r: &Option<SearchResult>) -> Vec<T> {
     r.as_ref().map(|r| r.results.iter().filter_map(from_json::<T>).collect()).unwrap_or_default()
 }
 
-fn map_search(s: &Search) -> FfiSearch {
+/// The service may omit its best hit from the corresponding list. Preserve it even if
+/// an exact artist match displaces it, and keep SwiftUI row identities unique.
+fn search_hits<T: Clone>(best: Option<&T>, hits: impl Iterator<Item = T>, id: impl Fn(&T) -> &str) -> Vec<T> {
+    let mut seen = HashSet::new();
+    best.cloned().into_iter().chain(hits).filter(|hit| seen.insert(id(hit).to_owned())).collect()
+}
+
+fn artist_key(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn map_search(s: &Search, first_page_query: Option<&str>) -> FfiSearch {
     let best = s.best.as_ref().and_then(|b| item_from_typed(b.r#type.as_deref()?, b.result.as_ref()?));
-    FfiSearch {
+    let mut results = FfiSearch {
+        tracks: search_hits(best.as_ref().and_then(|b| b.track.as_ref()),
+                            results_of::<Track>(&s.tracks).iter().filter_map(map_track), |t| &t.id),
+        albums: search_hits(best.as_ref().and_then(|b| b.album.as_ref()),
+                            results_of::<Album>(&s.albums).iter().filter_map(map_album), |a| &a.id),
+        artists: search_hits(best.as_ref().and_then(|b| b.artist.as_ref()),
+                             results_of::<Artist>(&s.artists).iter().filter_map(map_artist), |a| &a.id),
+        playlists: search_hits(best.as_ref().and_then(|b| b.playlist.as_ref()),
+                               results_of::<Playlist>(&s.playlists).iter().filter_map(map_playlist), |p| &p.id),
         best,
-        tracks: results_of::<Track>(&s.tracks).iter().filter_map(map_track).collect(),
-        albums: results_of::<Album>(&s.albums).iter().filter_map(map_album).collect(),
-        artists: results_of::<Artist>(&s.artists).iter().filter_map(map_artist).collect(),
-        playlists: results_of::<Playlist>(&s.playlists).iter().filter_map(map_playlist).collect(),
+    };
+    if let Some(key) = first_page_query.map(artist_key).filter(|key| !key.is_empty()) {
+        if let Some(index) = results.artists.iter().position(|a| artist_key(&a.name) == key) {
+            results.artists[..=index].rotate_right(1);
+            results.best = Some(FfiShelfItem { artist: Some(results.artists[0].clone()), ..item("artist") });
+        }
     }
+    results
+}
+
+fn has_more_hits(search: &Search, group: Option<&SearchResult>, requested_page: u32) -> bool {
+    let Some(group) = group else { return false };
+    let Some(size) = group.per_page.or(search.per_page).filter(|&n| n > 0) else { return false };
+    let page = search.page.unwrap_or(i64::from(requested_page));
+    // Stop if the service clamps the requested page or returns an empty page.
+    page == i64::from(requested_page) && !group.results.is_empty()
+        && (page + 1).saturating_mul(size) < group.total.unwrap_or(0)
 }
 
 impl FfiSearch {
@@ -775,14 +812,40 @@ impl YmClient {
     pub async fn search(&self, query: String) -> Result<FfiSearch, FfiError> {
         // Autocorrection can replace an exact artist name (icegergert -> iceberger).
         let s = self.inner.search(&query, true, "all", 0, true).await?.unwrap_or_default();
-        let results = map_search(&s);
+        let results = map_search(&s, Some(&query));
         if results.is_empty() {
-            if let Some(correction) = s.misspell_result.filter(|v| !v.is_empty() && v != &query) {
-                let retry = self.inner.search(&correction, true, "all", 0, true).await?.unwrap_or_default();
-                return Ok(map_search(&retry));
+            if let Some(correction) = s.misspell_result.as_deref().map(str::trim)
+                .filter(|v| !v.is_empty() && artist_key(v) != artist_key(&query))
+            {
+                let retry = self.inner.search(correction, true, "all", 0, true).await?.unwrap_or_default();
+                return Ok(map_search(&retry, Some(correction)));
             }
         }
         Ok(results)
+    }
+
+    /// Fetch one category without autocorrection, so subsequent pages use the same query.
+    pub async fn search_page(&self, query: String, kind: String, page: u32) -> Result<FfiSearchPage, FfiError> {
+        let group: fn(&mut Search) -> &mut Option<SearchResult> = match kind.as_str() {
+            "track" => |s| &mut s.tracks,
+            "artist" => |s| &mut s.artists,
+            "album" => |s| &mut s.albums,
+            "playlist" => |s| &mut s.playlists,
+            _ => return Err(msg("Unknown search category")),
+        };
+        let mut s = self.inner.search(&query, true, &kind, i64::from(page), true).await?.unwrap_or_default();
+        // Ignore unrelated categories and a pinned best hit repeated on later pages.
+        let hits = group(&mut s).take();
+        let has_more = has_more_hits(&s, hits.as_ref(), page);
+        let mut scoped = Search {
+            best: s.best.filter(|b| page == 0 && b.r#type.as_deref() == Some(kind.as_str())),
+            ..Search::default()
+        };
+        *group(&mut scoped) = hits;
+        Ok(FfiSearchPage {
+            results: map_search(&scoped, (page == 0).then_some(query.as_str())),
+            has_more,
+        })
     }
 
     pub async fn liked_tracks(&self) -> Result<Vec<FfiTrack>, FfiError> {
@@ -924,8 +987,9 @@ mod tests {
         assert_eq!((t.integrated_lufs, t.true_peak_db), (None, None));
     }
 
-    #[tokio::test]
-    async fn search_preserves_artist_and_retries_only_empty_results() {
+    fn search_fixture(
+        responses: Vec<(&'static str, &'static str, u32, &'static str)>,
+    ) -> (YmClient, std::thread::JoinHandle<()>) {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
@@ -933,22 +997,79 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let client = YmClient { inner: Client::with_options(None, &url, "ru").unwrap(), init: OnceCell::new() };
         let server = std::thread::spawn(move || {
-            let artist = r#"{"misspellResult":"iceberger","artists":{"results":[{"id":11307507,"name":"ICEGERGERT"}]}}"#;
-            let empty = r#"{"misspellResult":"icegergert","tracks":{"results":[]}}"#;
-            for (query, body) in [("icegergert", artist), ("icegergerrt", empty), ("icegergert", artist)] {
+            for (query, kind, page, body) in responses {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut lines = BufReader::new(&socket).lines();
                 let request = lines.next().unwrap().unwrap();
                 assert!(request.contains(&format!("text={query}&")), "{request}");
                 assert!(request.contains("nocorrect=true"), "{request}");
+                assert!(request.contains(&format!("type={kind}&")), "{request}");
+                assert!(request.contains(&format!("page={page}&")), "{request}");
                 while !lines.next().unwrap().unwrap().is_empty() {}
                 write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
             }
         });
+        (client, server)
+    }
+
+    #[tokio::test]
+    async fn search_preserves_artist_and_retries_only_empty_results() {
+        let artist = r#"{"misspellResult":"iceberger","artists":{"results":[{"id":11307507,"name":"ICEGERGERT"}]}}"#;
+        let empty = r#"{"misspellResult":"icegergert","tracks":{"results":[]}}"#;
+        let (client, server) = search_fixture(vec![
+            ("icegergert", "all", 0, artist), ("icegergerrt", "all", 0, empty), ("icegergert", "all", 0, artist),
+            ("same", "all", 0, r#"{"misspellResult":" SAME "}"#),
+        ]);
         for query in ["icegergert", "icegergerrt"] {
             let results = client.search(query.into()).await.unwrap();
             assert_eq!(results.artists[0].name, "ICEGERGERT");
+            assert_eq!(results.best.unwrap().artist.unwrap().id, "11307507");
         }
+        assert!(client.search("same".into()).await.unwrap().is_empty());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn search_exact_artist_keeps_other_hits_and_distinct_namesakes() {
+        let s: Search = serde_json::from_str(r#"{
+            "best":{"type":"track","result":{"id":42,"title":"Some track"}},
+            "tracks":{"results":[{"id":5},{"id":"5"}]},
+            "artists":{"results":[{"id":1,"name":"Моя Группа Live"},{"id":2,"name":"Моя Группа"},
+                                  {"id":"2","name":"Моя Группа"},{"id":3,"name":"Моя Группа"}]}
+        }"#).unwrap();
+        let hits = map_search(&s, Some("  МОЯ\t  группа "));
+        assert_eq!(hits.best.unwrap().artist.unwrap().id, "2");
+        assert_eq!(hits.artists.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["2", "1", "3"]);
+        assert_eq!(hits.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["42", "5"]);
+        for query in ["Моя", "Моя Группа!", ""] {
+            assert_eq!(map_search(&s, Some(query)).best.unwrap().track.unwrap().id, "42");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_page_uses_only_requested_category_and_never_switches_query() {
+        let first = r#"{"page":0,"perPage":20,"tracks":{"results":[{"id":6}]},
+            "best":{"type":"album","result":{"id":1}},"artists":{"total":3,"perPage":2,
+            "results":[{"id":4,"name":"Muse Band"},{"id":7,"name":"Muse"}]}}"#;
+        let last = r#"{"page":1,"perPage":2,"best":{"type":"artist","result":{"id":7,"name":"Muse"}},
+            "artists":{"total":3,"results":[{"id":9,"name":"The Muse"}]}}"#;
+        let empty = r#"{"misspellResult":"muse","albums":{"total":30,"perPage":10,"results":[]},
+            "best":{"type":"artist","result":{"id":7,"name":"Muse"}},"tracks":{"results":[{"id":8}]}}"#;
+        let (client, server) = search_fixture(vec![
+            ("muse", "artist", 0, first), ("muse", "artist", 1, last), ("musse", "album", 0, empty),
+        ]);
+        let page = client.search_page("muse".into(), "artist".into(), 0).await.unwrap();
+        assert!(page.has_more);
+        assert_eq!(page.results.artists[0].id, "7");
+        assert!(page.results.tracks.is_empty() && page.results.albums.is_empty());
+        let page = client.search_page("muse".into(), "artist".into(), 1).await.unwrap();
+        assert!(!page.has_more);
+        assert_eq!(page.results.artists.len(), 1);
+        assert_eq!(page.results.artists[0].id, "9");
+        let page = client.search_page("musse".into(), "album".into(), 0).await.unwrap();
+        assert!(!page.has_more);
+        assert!(page.results.is_empty());
+        assert!(matches!(client.search_page("muse".into(), "all".into(), 0).await, Err(FfiError::Message { .. })));
         server.join().unwrap();
     }
 

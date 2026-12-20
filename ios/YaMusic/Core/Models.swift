@@ -127,12 +127,91 @@ nonisolated struct HomeFeed: Sendable, Codable {
     var shelves: [Shelf]
 }
 
+nonisolated enum SearchScope: String, CaseIterable, Sendable {
+    case all, artist, track, album, playlist
+
+    var title: String {
+        switch self {
+        case .all: "Все"
+        case .artist: "Исполнители"
+        case .track: "Треки"
+        case .album: "Альбомы"
+        case .playlist: "Плейлисты"
+        }
+    }
+}
+
+nonisolated struct SearchPage: Sendable {
+    var results: SearchResults
+    var hasMore: Bool = false
+}
+
 nonisolated struct SearchResults: Sendable {
     var best: ShelfItem?
     var tracks: [Track] = []
     var albums: [Album] = []
     var artists: [Artist] = []
     var playlists: [Playlist] = []
+
+    var isEmpty: Bool {
+        best == nil && tracks.isEmpty && albums.isEmpty && artists.isEmpty && playlists.isEmpty
+    }
+
+    /// Local matches for a slow or unreachable catalog. Artist IDs come from actual
+    /// credits, so namesakes stay distinct and every artist link is navigable.
+    static func local(_ query: String, scope: SearchScope, tracks: [Track], artists: [Artist],
+                      albums: [Album], playlists: [Playlist]) -> SearchResults {
+        func key(_ name: String) -> String {
+            name.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
+        }
+        let q = key(query)
+        var hits = SearchResults()
+        guard !q.isEmpty else { return hits }
+        if scope == .all || scope == .artist {
+            var seen = Set<String>()
+            func consider(_ artist: Artist) {
+                guard !artist.id.isEmpty, seen.insert(artist.id).inserted else { return }
+                let name = key(artist.name)
+                if name == q && hits.best == nil {
+                    hits.best = .artist(artist)
+                    hits.artists.insert(artist, at: 0)
+                } else if hits.artists.count < 12 && name.contains(q) {
+                    hits.artists.append(artist)
+                }
+            }
+            for artist in artists { consider(artist) }
+            for track in tracks {
+                for ref in track.artists { consider(Artist(id: ref.id, name: ref.name)) }
+            }
+        }
+        if scope == .all || scope == .track {
+            var seen = Set<String>()
+            for t in tracks where seen.insert(t.id).inserted {
+                if key(t.fullTitle).contains(q) || key(t.artistLine).contains(q) { hits.tracks.append(t) }
+                if hits.tracks.count == 30 { break }
+            }
+        }
+        if scope == .all || scope == .album {
+            hits.albums = Array(albums.lazy.filter { key($0.title).contains(q) }.prefix(12))
+        }
+        if scope == .all || scope == .playlist {
+            hits.playlists = Array(playlists.lazy.filter { key($0.title).contains(q) }.prefix(12))
+        }
+        return hits
+    }
+
+    /// The catalog can repeat hits at page boundaries. Keep the queue in display order.
+    mutating func append(_ page: SearchResults) {
+        func merge<T: Identifiable>(_ items: inout [T], _ next: [T]) {
+            guard !next.isEmpty else { return }
+            var seen = Set(items.map(\.id))
+            items.append(contentsOf: next.filter { seen.insert($0.id).inserted })
+        }
+        merge(&tracks, page.tracks)
+        merge(&artists, page.artists)
+        merge(&albums, page.albums)
+        merge(&playlists, page.playlists)
+    }
 }
 
 nonisolated enum WaveFeedback: Sendable {
