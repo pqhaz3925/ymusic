@@ -100,46 +100,34 @@ struct MixCapsules: View {
 
 // MARK: - Quick access grid
 
-/// Two columns of cover + title + subtitle, on plain black like the reference.
+/// Keep the same destinations and cover art as the feed, with a fallback for
+/// new accounts that do not yet have a liked track or listening history.
 struct QuickGrid: View {
     let tiles: [QuickTile]
-    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+        CollectionShortcutGrid {
             ForEach(tiles) { tile in
-                NavigationLink(value: tile.destination) { label(tile) }
-                    .buttonStyle(.plain)
+                NavigationLink(value: tile.destination) {
+                    CollectionTile(title: tile.title, subtitle: tile.subtitle) {
+                        artwork(tile)
+                    }
+                }
             }
         }
     }
 
-    private func label(_ tile: QuickTile) -> some View {
-        HStack(spacing: 12) {
-            // Cover with a dim card peeking out behind it ("stack" look of the reference).
-            ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(.white.opacity(0.13))
-                    .frame(width: 46, height: 46)
-                    .offset(x: 7, y: -6)
-                CoverImage(url: CoverURL.make(tile.coverURI, size: 100), cornerRadius: 8)
-                    .frame(width: 50, height: 50)
-            }
-            .frame(width: 58, height: 56, alignment: .bottomLeading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(tile.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.85)
-                if let s = tile.subtitle, !s.isEmpty {
-                    Text(s).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(2)
-                }
-            }
-            Spacer(minLength: 0)
+    @ViewBuilder
+    private func artwork(_ tile: QuickTile) -> some View {
+        if let url = CoverURL.make(tile.coverURI, size: 200) {
+            CoverImage(url: url, cornerRadius: 10)
+        } else if tile.destination == .liked {
+            CollectionSymbolTile(symbol: "heart.fill", colors: CollectionSymbolTile.liked,
+                                 cornerRadius: 10, symbolSize: 20)
+        } else {
+            CollectionSymbolTile(symbol: tile.destination == .history ? "clock.arrow.circlepath" : "music.note.list",
+                                 colors: CollectionSymbolTile.history, cornerRadius: 10, symbolSize: 20)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -354,8 +342,8 @@ struct HomeSkeleton: View {
                 block(180, 60, 30)
                 block(nil, 60, 30)
             }
-            LazyVGrid(columns: [GridItem(spacing: 12), GridItem(spacing: 12)], spacing: 16) {
-                ForEach(0..<4, id: \.self) { _ in block(nil, 56, 8) }
+            CollectionShortcutGrid {
+                ForEach(0..<4, id: \.self) { _ in block(nil, 70, 20) }
             }
             VStack(alignment: .leading, spacing: 12) {
                 block(150, 20, 6)

@@ -88,7 +88,8 @@ extension Destination {
     }
 }
 
-/// Yandex-yellow capsule with black text; keeps its colour in inactive windows.
+/// Keep an opaque base below the primary glass so its black label stays legible
+/// when macOS desaturates glass in an inactive window.
 struct AccentButtonStyle: ButtonStyle {
     /// Neutral variant for secondary actions.
     var secondary = false
@@ -99,9 +100,10 @@ struct AccentButtonStyle: ButtonStyle {
             .font(.body.weight(.semibold))
             .foregroundStyle(secondary ? Color.white : .black)
             .padding(.horizontal, 16)
-            .padding(.vertical, 7)
-            .background((secondary ? Color.white.opacity(0.14) : Theme.accent)
-                .opacity(configuration.isPressed ? 0.75 : 1), in: .capsule)
+            .padding(.vertical, 9)
+            .glassEffect(.regular.tint(secondary ? nil : Theme.accent).interactive(isEnabled), in: .capsule)
+            .background(secondary ? Color.clear : Theme.accent, in: .capsule)
+            .opacity(configuration.isPressed ? 0.78 : 1)
             .opacity(isEnabled ? 1 : 0.45)
             .contentShape(.capsule)
     }

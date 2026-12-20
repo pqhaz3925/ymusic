@@ -25,7 +25,7 @@ struct MiniPlayer: View {
     }
 
     private func playing(_ track: Track) -> some View {
-        HStack(spacing: isInline ? 8 : 12) {
+        HStack(spacing: isInline ? 8 : 6) {
             MiniTrackInfo(track: track, isInline: isInline, namespace: zoomNamespace)
 
             if !isInline {
@@ -36,7 +36,7 @@ struct MiniPlayer: View {
                     Image(systemName: liked ? "heart.fill" : "heart")
                         .foregroundStyle(liked ? Theme.accent : Color.primary)
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -56,14 +56,14 @@ struct MiniPlayer: View {
                             .contentTransition(.symbolEffect(.replace))
                     }
                 }
-                .frame(width: 32, height: 32)
+                .frame(width: isInline ? 32 : 44, height: isInline ? 32 : 44)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(player.isPlaying ? "Пауза" : "Воспроизвести")
             .accessibilityValue(player.buffering ? "Загрузка" : "")
         }
-        .padding(.horizontal, isInline ? 8 : 16)
+        .padding(.horizontal, isInline ? 8 : 10)
         .frame(maxHeight: .infinity)
         .overlay(alignment: .bottom) { MiniProgressLine() }
     }

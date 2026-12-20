@@ -29,6 +29,7 @@ struct HomeScreen: View {
                         Text(failure)
                     } actions: {
                         Button("Повторить") { Task { await refresh() } }
+                            .buttonStyle(.glass)
                     }
                 } else {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 20)
@@ -95,27 +96,30 @@ struct HomeHero: View {
                             ProgressView().controlSize(.regular).tint(.white)
                         } else {
                             Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 34, weight: .black))
+                                .font(.system(size: 28, weight: .bold))
+                                .offset(x: isPlaying ? 0 : 1)
                                 .contentTransition(.symbolEffect(.replace))
                         }
                     }
-                    .frame(width: 40, height: 48)
+                    .frame(width: 62, height: 62)
+                    .glassEffect(.regular.interactive(), in: .circle)
                     Text(wave.title)
                         .font(.system(size: 50, weight: .heavy))
                         .tracking(-1)
                         .lineLimit(1)
+                        .shadow(color: .black.opacity(0.35), radius: 12)
                 }
                 .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.25), radius: 12)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
             .accessibilityLabel(isPlaying ? "Пауза, «\(wave.title)»" : "Слушать «\(wave.title)»")
 
-            nowPlaying
-                .frame(height: 30)
-                .opacity(isCurrentWave ? 1 : 0)
+            if isCurrentWave {
+                nowPlaying
+                    .transition(.opacity)
+            }
             Spacer(minLength: 0)
         }
         .padding(.top, Self.titleCenter - 32)
@@ -142,20 +146,23 @@ struct HomeHero: View {
         HStack(spacing: 12) {
             Group {
                 if let t = player.current, isCurrentWave {
-                    Text("\(Text(t.fullTitle).fontWeight(.semibold)) — \(Text(t.artistLine).foregroundStyle(.white.opacity(0.75)))")
+                    Text("\(Text(t.fullTitle).fontWeight(.semibold)) — \(Text(t.artistLine).foregroundStyle(.white.opacity(0.85)))")
                 } else {
                     Text("Подбираем музыку…").foregroundStyle(.white.opacity(0.75))
                 }
             }
             .font(.title3)
             .lineLimit(1)
+            .shadow(color: .black.opacity(0.65), radius: 5)
             Button { player.next() } label: {
                 Image(systemName: "forward.fill").font(.system(size: 13, weight: .bold))
-                    .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.18), in: .circle)
+                    .frame(width: 34, height: 34)
+                    .contentShape(.circle)
             }
             .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
             .help("Следующий трек")
+            .accessibilityLabel("Следующий трек")
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 40)
@@ -184,7 +191,7 @@ struct MixRow: View {
                                 avatars(mix)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(mix.title).font(.headline)
-                                    Text(mix.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(mix.subtitle).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(1)
                                 }
                                 .frame(maxWidth: 200, alignment: .leading)
                                 if active {

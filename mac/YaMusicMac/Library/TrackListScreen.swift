@@ -41,6 +41,7 @@ struct TrackListScreen: View {
                 Text(failure)
             } actions: {
                 Button("Повторить") { Task { await load() } }
+                    .buttonStyle(.glass)
             }
         } else {
             ContentUnavailableView("Здесь пока пусто", systemImage: destination.symbol)
@@ -86,15 +87,17 @@ private struct ListHeader: View {
                     Text(sub).font(.title3).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Text(summary).font(.callout).foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Button { player.play(tracks) } label: {
-                        Label("Слушать", systemImage: "play.fill")
+                GlassEffectContainer(spacing: 6) {
+                    HStack(spacing: 10) {
+                        Button { player.play(tracks) } label: {
+                            Label("Слушать", systemImage: "play.fill")
+                        }
+                        .buttonStyle(AccentButtonStyle())
+                        Button { player.play(tracks.shuffled()) } label: {
+                            Label("Перемешать", systemImage: "shuffle")
+                        }
+                        .buttonStyle(AccentButtonStyle(secondary: true))
                     }
-                    .buttonStyle(AccentButtonStyle())
-                    Button { player.play(tracks.shuffled()) } label: {
-                        Label("Перемешать", systemImage: "shuffle")
-                    }
-                    .buttonStyle(AccentButtonStyle(secondary: true))
                 }
                 .disabled(tracks.isEmpty)
                 .padding(.top, 6)

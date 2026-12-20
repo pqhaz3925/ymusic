@@ -258,6 +258,7 @@ private struct Visualizer: View {
                 Image(systemName: "arrow.down.right.and.arrow.up.left")
                     .frame(width: 44, height: 44)
             }
+            .glassEffect(.regular.interactive(), in: .circle)
             .keyboardShortcut(.cancelAction)
             .help("Закрыть визуализатор (Esc)")
             .accessibilityLabel("Закрыть визуализатор")
@@ -283,7 +284,7 @@ private struct Visualizer: View {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 26, weight: .bold))
                     .frame(width: 60, height: 60)
-                    .background(.white.opacity(0.14), in: .circle)
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
             .accessibilityLabel(player.isPlaying ? "Пауза" : "Воспроизвести")
             Button { player.next() } label: {

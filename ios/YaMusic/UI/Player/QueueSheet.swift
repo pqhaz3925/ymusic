@@ -5,6 +5,7 @@ struct QueueSheet: View {
     @Environment(Player.self) private var player
     @Environment(TrackStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack {
@@ -13,7 +14,7 @@ struct QueueSheet: View {
                     ForEach(Array(player.queue.enumerated()), id: \.offset) { i, track in
                         row(track, index: i)
                             .id(i)
-                            .listRowBackground(Color.clear)
+                            .listRowBackground(background(current: i == player.index))
                     }
                 }
                 .listStyle(.plain)
@@ -38,6 +39,19 @@ struct QueueSheet: View {
         .presentationDragIndicator(.visible)
     }
 
+    /// Only the current row needs a glass surface, even in a long queue.
+    @ViewBuilder
+    private func background(current: Bool) -> some View {
+        if current {
+            Color.clear
+                .glassEffect(.regular.tint(Theme.accent.opacity(0.10)), in: .rect(cornerRadius: 18))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+        } else {
+            Color.clear
+        }
+    }
+
     private func row(_ track: Track, index: Int) -> some View {
         let isCurrent = index == player.index
         return Button {
@@ -51,7 +65,7 @@ struct QueueSheet: View {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.45))
                                 Image(systemName: "waveform")
-                                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+                                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying && !reduceMotion)
                                     .foregroundStyle(Theme.accent)
                             }
                         }

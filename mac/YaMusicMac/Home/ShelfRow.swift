@@ -72,7 +72,10 @@ struct ShelfCard: View {
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(.black)
                             .frame(width: 36, height: 36)
+                            .glassEffect(.regular.tint(Theme.accent), in: .circle)
                             .background(Theme.accent, in: .circle)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                             .padding(8)
                             .transition(.opacity)
                     }

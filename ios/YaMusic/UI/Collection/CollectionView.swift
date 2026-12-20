@@ -145,35 +145,28 @@ struct CollectionView: View {
             Text("Ещё у вас в Коллекции")
                 .font(.title2.weight(.bold))
                 .accessibilityAddTraits(.isHeader)
-            GlassEffectContainer(spacing: 12) {
-                Grid(horizontalSpacing: 12, verticalSpacing: 12) {
-                    GridRow {
-                        NavigationLink(value: CollectionRoute.playlists) {
-                            CollectionTile(title: "Плейлисты",
-                                           subtitle: countLine(playlists.count, "плейлист", "плейлиста", "плейлистов")) {
-                                TileArt(url: playlists.first?.coverURL(200), symbol: "music.note.list")
-                            }
-                        }
-                        NavigationLink(value: CollectionRoute.albums) {
-                            CollectionTile(title: "Альбомы",
-                                           subtitle: countLine(albums.count, "альбом", "альбома", "альбомов")) {
-                                TileArt(url: albums.first?.coverURL(200), symbol: "square.stack")
-                            }
-                        }
-                    }
-                    GridRow {
-                        NavigationLink(value: CollectionRoute.artists) {
-                            CollectionTile(title: "Исполнители",
-                                           subtitle: countLine(artists.count, "исполнитель", "исполнителя", "исполнителей")) {
-                                TileArt(url: artists.first?.coverURL(200), symbol: "music.mic", round: true)
-                            }
-                        }
-                        NavigationLink(value: Destination.downloads) {
-                            DownloadsTile()
-                        }
+            CollectionShortcutGrid {
+                NavigationLink(value: CollectionRoute.playlists) {
+                    CollectionTile(title: "Плейлисты",
+                                   subtitle: countLine(playlists.count, "плейлист", "плейлиста", "плейлистов")) {
+                        TileArt(url: playlists.first?.coverURL(200), symbol: "music.note.list")
                     }
                 }
-                .buttonStyle(.plain)
+                NavigationLink(value: CollectionRoute.albums) {
+                    CollectionTile(title: "Альбомы",
+                                   subtitle: countLine(albums.count, "альбом", "альбома", "альбомов")) {
+                        TileArt(url: albums.first?.coverURL(200), symbol: "square.stack")
+                    }
+                }
+                NavigationLink(value: CollectionRoute.artists) {
+                    CollectionTile(title: "Исполнители",
+                                   subtitle: countLine(artists.count, "исполнитель", "исполнителя", "исполнителей")) {
+                        TileArt(url: artists.first?.coverURL(200), symbol: "music.mic", round: true)
+                    }
+                }
+                NavigationLink(value: Destination.downloads) {
+                    DownloadsTile()
+                }
             }
         }
     }
@@ -305,8 +298,24 @@ private struct LikedPreview: View {
 
 // MARK: - Tiles
 
+/// Home and Collection share the same small set of shortcuts. Switch to a single
+/// column on narrower phones or when larger type needs the room.
+struct CollectionShortcutGrid<Content: View>: View {
+    @ScaledMetric(relativeTo: .subheadline) private var minimumWidth: CGFloat = 162
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        GlassEffectContainer(spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: min(250, minimumWidth)), spacing: 12)], spacing: 12) {
+                content()
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
 /// Glass tile acting as a button: art, title, secondary line.
-private struct CollectionTile<Art: View>: View {
+struct CollectionTile<Art: View>: View {
     let title: String
     let subtitle: String?
     let art: Art
@@ -318,14 +327,14 @@ private struct CollectionTile<Art: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 9) {
             art.frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
-                    .lineLimit(1)
-                if let subtitle {
+                    .lineLimit(2)
+                if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
@@ -333,10 +342,9 @@ private struct CollectionTile<Art: View>: View {
                         .monospacedDigit()
                 }
             }
-            Spacer(minLength: 0)
         }
         .padding(10)
-        .frame(maxWidth: .infinity, minHeight: 66, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
         .contentShape(.rect(cornerRadius: 20))
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 20))
         .accessibilityElement(children: .combine)

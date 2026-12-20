@@ -43,7 +43,7 @@ private struct TrackInfo: View {
                 Text(player.current?.fullTitle ?? "Подбираем музыку…")
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
-                ArtistLine(artists: player.current?.artists ?? [], openArtist: openArtist)
+                ArtistLine(track: player.current, openArtist: openArtist)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -63,35 +63,48 @@ private struct TrackInfo: View {
 }
 
 private struct ArtistLine: View {
-    let artists: [ArtistRef]
+    let track: Track?
     let openArtist: (ArtistRef) -> Void
     @State private var hovered: ArtistRef?
+    @State private var hoveringMenu = false
 
     var body: some View {
-        if let first = artists.first {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) {
-                    ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
-                        if index > 0 { Text(", ") }
-                        name(artist)
-                    }
-                }
-                HStack(spacing: 4) {
-                    name(first)
-                    if artists.count > 1 {
-                        Menu("+\(artists.count - 1)") {
-                            ForEach(Array(artists.dropFirst().enumerated()), id: \.offset) { _, artist in
-                                Button(artist.name) { openArtist(artist) }
-                                    .disabled(artist.id.isEmpty)
-                            }
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
-                }
+        if let track, let first = track.artists.first {
+            if track.artists.count == 1 {
+                name(first)
+            } else {
+                credits(track)
             }
         } else {
             Text(" ")
+        }
+    }
+
+    private func credits(_ track: Track) -> some View {
+        let artists = Array(track.artists.enumerated())
+        let names = track.artistLine
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                ForEach(artists, id: \.offset) { index, artist in
+                    if index > 0 { Text(", ") }
+                    name(artist)
+                }
+            }
+            // In a narrow bar, truncate the whole line and offer every artist in one menu.
+            Menu {
+                ForEach(artists, id: \.offset) { _, artist in
+                    Button(artist.name) { openArtist(artist) }
+                        .disabled(artist.id.isEmpty)
+                }
+            } label: {
+                Text(names).underline(hoveringMenu)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .onHover { hoveringMenu = $0 }
+            .help(names)
+            .accessibilityLabel("Исполнители: \(names)")
         }
     }
 
