@@ -13,7 +13,8 @@ import Synchronization
 ///      one of the mid channel (snare, clap, stab, riff note). Band by band, so a kick over a bass that never
 ///      lets go still registers; compressed, so the size of the rise says how hard the hit is.
 ///   3. Events. A hit is a rise of its channel's onset function; its light starts where the rise reaches
-///      0.7 of its peak, its size is the peak. The tempo grid has no say in it. Two hits of one channel closer than `minGap` share one light and the
+///      0.7 of its peak, its size is the peak. The tempo grid has no say in it. Except for distinct bass
+///      reattacks in a roll, two hits of one channel closer than `minGap` share one light and the
 ///      stronger one gets it: the picker runs `lookSeconds` behind the newest analysis, so it sees the stronger
 ///      hit coming (the tap is ~0.5 s ahead of the playhead; the delay is invisible). The channels do not
 ///      share a gap. What a low hit itself brings into the mid bands (the kick's click) is learned from the
@@ -69,9 +70,6 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
     /// How far behind the newest analysis events are decided (seconds): long enough to see the stronger of
     /// two hits `minGap` apart before either gets its light.
     private static let lookSeconds: Float = 0.116
-    /// Two hits of one channel closer than this share one light. Physical, not a fraction of a beat: a 16th
-    /// at 158 BPM. (At 0.110 a run of 16ths at 125–136 BPM, 110–120 ms apart, sat on the limit and every
-    /// other note lost its light in some bars and not in others.)
     /// A low rise with no attack in the mid bands is taken at this share of its size ...
     private static let drumless: Float = lab(6, 0.75)
     /// ... between these shares of the passage's own kick click it is blended up to its full size.
@@ -86,7 +84,9 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
     private static let crowdTurn: Float = lab(12, 0)
     /// A mid hit this close after a big light is the same sound.
     private static let fuseSeconds: Float = 0.060
+    /// Normal separation, with a shorter floor for kicks that recede and strike again.
     private static let minGap: Float = 0.095
+    private static let rollGap: Float = 0.075
     /// A hit's rise is over within this long: its size is the largest value of the onset function in it.
     private static let riseSpan: Float = 0.070
     /// Fast level history for the section-change detector (~4.4 s at 86 hops/s, stored twice in a row).
@@ -139,6 +139,8 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
         var mid: Float = 0
         /// Plain energy of each channel's bands (which of two close rises is the big one).
         var lowEnergy: Float = 0
+        /// Attack region of the kick (78–220 Hz), above its sustained sub.
+        var upperBass: Float = 0
         var midEnergy: Float = 0
         var highFlux: Float = 0
         /// Fast broadband level, dB.
@@ -531,6 +533,7 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
         var highSum: Float = 0
         var lowCubes: Float = 0
         var lowEnergy: Float = 0
+        var upperBass: Float = 0
         var midEnergy: Float = 0
         for b in 0..<Self.fluxBands {
             let (lo, hi) = bins(fluxEdge[b], fluxEdge[b + 1])
@@ -555,6 +558,7 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
                     lowSum += rise
                     lowCubes += rise * rise * rise
                     lowEnergy += e
+                    if b >= 2 { upperBass += e }
                 } else if b >= Self.midFirstBand {
                     midSum += rise
                     midEnergy += e
@@ -608,6 +612,7 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
             low: low,
             mid: mid,
             lowEnergy: lowEnergy,
+            upperBass: upperBass,
             midEnergy: midEnergy,
             highFlux: highFlux,
             levelDb: 10 * log10f(max(fastPower, 1e-12)),
@@ -936,7 +941,29 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
             labLowSize = 0; labMidSize = 0
             #endif
             // --- 1. LOW CHANNEL (kick, 808, bass attack; a snare's body) ---
-            var lowPeakAt = hitLitHere(false, lowBase)
+            // In a fast kick roll the 45 ms flux reference still holds the previous kick.
+            // Look for a fresh attack after a deep valley, rising back to a comparable
+            // bass peak within three hops. Require the upper bass to lead the attack:
+            // the sub alone can swell back after the first kick.
+            func rollStrength() -> Float {
+                guard sinceLow >= Self.rollGap, sinceLow <= 0.125, lastBig >= 0.75 else { return 0 }
+                let back = Int((sinceLow / dt).rounded())
+                guard back <= min(at, size - look - 1), back >= 4 else { return 0 }
+                func peakEnergy(_ start: Int) -> Float {
+                    max(hop(start).lowEnergy, hop(start + 1).lowEnergy,
+                        hop(start + 2).lowEnergy, hop(start + 3).lowEnergy)
+                }
+                let previous = peakEnergy(-back)
+                let peak = peakEnergy(0)
+                guard previous > 0, peak >= 0.55 * previous,
+                      min(hop(-2).lowEnergy, hop(-1).lowEnergy) < 0.35 * min(previous, peak),
+                      c.lowEnergy >= 0.30 * peak, c.upperBass >= 0.60 * c.lowEnergy,
+                      max(c.low, hop(1).low) >= Self.onsetFloor,
+                      max(hop(1).heft, hop(2).heft, hop(3).heft) >= 0.6 else { return 0 }
+                return min(1, (peak / previous).squareRoot())
+            }
+            var rated = rollStrength()
+            var lowPeakAt = rated == 0 ? hitLitHere(false, lowBase) : -1
             if lowPeakAt >= 0, labStronger, strongerFollows(lowPeakAt, false) { lowPeakAt = -1 }
             if lowPeakAt >= 0, sinceLow >= Self.minGap {
                 let raw = value(lowPeakAt, false)
@@ -964,7 +991,9 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
                 #if WAVE_LAB
                 labLowSize = size
                 #endif
-                let rated = lowReference.take(size, stretch: stretch)
+                rated = lowReference.take(size, stretch: stretch)
+            }
+            if rated > 0 {
                 // The main share of the hit keeps its strength, the rest takes the common share.
                 let main = smooth(SIMD2(0.60, 0.90), rated)
                 mainDemand.x += rated * main / Self.meterTime

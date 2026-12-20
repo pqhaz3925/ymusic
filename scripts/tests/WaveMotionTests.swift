@@ -1,6 +1,7 @@
 // From the repo root, build this standalone check with
-// swiftc -O scripts/tests/WaveMotionTests.swift ios/YaMusic/Core/Audio/{SpectrumSource,PlayheadClock}.swift \
+// swiftc -O scripts/tests/WaveMotionTests.swift ios/YaMusic/Core/Audio/{SpectrumAnalyzer,SpectrumSource,PlayheadClock}.swift \
 //   ios/YaMusic/UI/Components/WaveDynamics.swift mac/YaMusicMac/Player/WaveTransition.swift -o /tmp/wave-motion && /tmp/wave-motion
+import CoreAudio
 import Foundation
 
 @main
@@ -12,7 +13,53 @@ enum WaveMotionTests {
             checkRidgeLight(fps: fps)
             checkPigment(fps: fps)
             checkBassBreak(fps: fps)
+            for rate in [44100, 48000] {
+                checkKickRoll(rate: rate, fps: fps, roll: true)
+                checkKickRoll(rate: rate, fps: fps, roll: false)
+            }
             print("Wave motion passed at \(fps) fps")
+        }
+    }
+
+    // Three swept kicks 91.5 ms apart, or one kick followed by a swelling sub.
+    // Go through the real FFT, timeline and renderer state at several display phases.
+    static func checkKickRoll(rate: Int, fps: Int, roll: Bool) {
+        let source = SpectrumSource()
+        source.beginWatching()
+        let analyzer = SpectrumAnalyzer(source: source)
+        analyzer.configure(AudioStreamBasicDescription(
+            mSampleRate: Double(rate), mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1,
+            mBitsPerChannel: 32, mReserved: 0))
+        var samples = [Float](repeating: 0, count: rate * 2)
+        for i in samples.indices {
+            let t = max(0, Double(i) / Double(rate) - 0.61)
+            let age = roll ? t - min(2, floor(t / 0.0915)) * 0.0915 : t
+            let cycles = 52 * age + 2.6 * (1 - exp(-age / 0.022))
+            let kick = sin(2 * .pi * cycles) * min(1, max(0, (0.09 - age) / 0.027))
+            let sub = sin(2 * .pi * 52 * t) * min(1, max(0, (t - 0.079) / 0.018))
+            samples[i] = Float(kick + (roll ? 0 : 0.86 * sub))
+        }
+        samples.withUnsafeMutableBytes { bytes in
+            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: 1, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+            analyzer.process(&list, frames: rate * 2, mediaStart: 0, mediaDuration: 2)
+        }
+        for phase in [0.0, 0.25, 0.5, 0.75] {
+            var motion = WaveSmoother()
+            var strikes = [Double]()
+            for i in 0..<(fps * 2) {
+                let frame = source.frame(at: (Double(i) + phase) / Double(fps))
+                motion.step(dt: 1 / Double(fps), frame: frame, isPlaying: true, palette: [])
+                for light in [motion.thunder0, motion.thunder1, motion.thunder2] where light.z == 0 && light.w > 0 {
+                    strikes.append(frame.lowHitAt)
+                }
+            }
+            precondition(strikes.count == (roll ? 3 : 1), "Unexpected kicks at \(rate) Hz, \(fps) fps: \(strikes)")
+            for (i, onset) in strikes.enumerated() {
+                precondition(abs(onset - (0.61 + Double(i) * 0.0915)) < 0.025)
+            }
         }
     }
 

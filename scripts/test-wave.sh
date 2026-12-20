@@ -19,7 +19,7 @@ swiftc -swift-version 6 -default-isolation MainActor -parse-as-library -I "$tmp"
   "$tmp/Player.swift" -o "$tmp/check"
 "$tmp/check" "$tmp"
 
-swiftc -O scripts/tests/WaveMotionTests.swift "$core"/Audio/{SpectrumSource,PlayheadClock}.swift \
+swiftc -O scripts/tests/WaveMotionTests.swift "$core"/Audio/{SpectrumAnalyzer,SpectrumSource,PlayheadClock}.swift \
   ios/YaMusic/UI/Components/WaveDynamics.swift mac/YaMusicMac/Player/WaveTransition.swift -o "$tmp/motion"
 "$tmp/motion"
 

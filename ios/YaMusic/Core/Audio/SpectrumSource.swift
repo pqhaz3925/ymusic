@@ -73,6 +73,8 @@ nonisolated final class SpectrumSource: @unchecked Sendable {
     /// Onsets are short impulses: a reader running slower than the analysis rate (e.g. 30 Hz on iOS)
     /// takes the peak impulse since its last read, looking back this far at most.
     private static let onsetWindow = 0.055
+    /// Cover a full 15 fps frame while staying below the shortest kick roll interval.
+    private static let lowHitWindow = 0.070
 
     private struct State {
         var frames = [SpectrumFrame](repeating: .zero, count: SpectrumSource.capacity)
@@ -111,10 +113,11 @@ nonisolated final class SpectrumSource: @unchecked Sendable {
                     found = true
                     continue
                 }
-                if mediaTime - t > Self.onsetWindow { break }
+                if mediaTime - t > Self.lowHitWindow { break }
                 // The newest hit of the last moments, whoever has read it before (hits are further apart
                 // than this window, so there is one at most).
                 if out.lowHit <= 0, s.frames[i].lowHit > 0 { out.lowHit = s.frames[i].lowHit; out.lowHitAt = t }
+                if mediaTime - t > Self.onsetWindow { continue }
                 if out.midHit <= 0, s.frames[i].midHit > 0 { out.midHit = s.frames[i].midHit; out.midHitAt = t }
                 if t <= s.lastRead { continue }
                 out.kick = max(out.kick, s.frames[i].kick)

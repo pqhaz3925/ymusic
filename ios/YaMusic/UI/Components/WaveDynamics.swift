@@ -333,10 +333,10 @@ nonisolated struct WaveSmoother {
         followUp *= exp(-dt * 22)
 
         // --- 1. LOW HIT -> LOCALIZED INTERNAL THUNDER BLOOM + ELASTIC FLOW SURGE ---
-        // The analyser decides which hits get a light, how strong, and keeps them at least 0.095 s apart. A
-        // hit stays readable for a few frames (`lowHit` with its time `lowHitAt`); one light per hit time. A new
+        // The analyser separates hits in audio time. A fast roll can land on consecutive
+        // display frames, so deduplicate by the event timestamp alone. A new
         // light takes the slot whose light has faded most, so a faint one does not cut a bright one short.
-        if f.lowHit > 0.02, f.lowHitAt != lastLowHitAt, sinceThunder >= 0.07 {
+        if f.lowHit > 0.02, f.lowHitAt != lastLowHitAt {
             let previousLowHitAt = lastLowHitAt
             lastLowHitAt = f.lowHitAt
             let fade = 2.75 / max(beatPeriod, 0.30)
