@@ -890,15 +890,15 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
                       value(from, mid) >= 0.7 * peak, value(from - 1, mid) < 0.7 * peak else { return -1 }
                 return peakAt
             }
-            // The hit whose light belongs on this hop, if any (its peak's offset, or -1). Normally its rise
+            // The hit whose light belongs on hop `now`, if any (its peak's offset, or -1). Normally its rise
             // starts here. But the rise is measured against what the band held a moment ago, so a lesser hit
             // a few hops before a main one looks as big as the main one's own rise: where the channel's
             // plain energy at the start of the rise is still under a quarter of what it reaches, the light
             // waits for the hop where it gets there, i.e. for the main hit.
-            @inline(__always) func hitLitHere(_ mid: Bool, _ base: Float) -> Int {
+            @inline(__always) func hitLitHere(_ mid: Bool, _ base: Float, at now: Int = 0) -> Int {
                 var found = -1
                 var foundPeak: Float = 0
-                for start in stride(from: -span, through: 0, by: 1) {
+                for start in stride(from: now - span, through: now, by: 1) {
                     let peakAt = hitStarting(at: start, mid, base)
                     guard peakAt >= start else { continue }
                     var top: Float = 0
@@ -912,7 +912,7 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
                         if (mid ? h.midEnergy : h.lowEnergy) >= 0.25 * top { break }
                         lit += 1
                     }
-                    if lit == 0, value(peakAt, mid) > foundPeak {
+                    if lit == now, value(peakAt, mid) > foundPeak {
                         found = peakAt
                         foundPeak = value(peakAt, mid)
                     }
@@ -962,7 +962,19 @@ nonisolated final class SpectrumAnalyzer: @unchecked Sendable {
                       max(hop(1).heft, hop(2).heft, hop(3).heft) >= 0.6 else { return 0 }
                 return min(1, (peak / previous).squareRoot())
             }
+            // Only a hit the ordinary path would miss belongs to a roll. One that gets its own light within
+            // the next hops keeps it: taken early it would light before its weight arrives, and it would not
+            // teach the reference that sizes the hits after it.
+            func ordinaryHitFollows() -> Bool {
+                for rel in 0...min(3, look - span) where sinceLow + Float(rel) * dt >= Self.minGap {
+                    let peakAt = hitLitHere(false, lowBase, at: rel)
+                    if peakAt >= 0, !(labStronger && strongerFollows(peakAt, false)),
+                       lowReference.peek(value(peakAt, false), stretch: stretch) >= 0.6 { return true }
+                }
+                return false
+            }
             var rated = rollStrength()
+            if rated > 0, ordinaryHitFollows() { rated = 0 }
             var lowPeakAt = rated == 0 ? hitLitHere(false, lowBase) : -1
             if lowPeakAt >= 0, labStronger, strongerFollows(lowPeakAt, false) { lowPeakAt = -1 }
             if lowPeakAt >= 0, sinceLow >= Self.minGap {
