@@ -161,13 +161,15 @@ private struct Visualizer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(WindowState.autoHideControlsKey) private var autoHide = false
     @AppStorage(WindowState.centerCoverKey) private var centerCover = false
+    /// The central image did not load: show the small one with the title until it does.
+    @State private var artworkMissing = false
     @State private var controlsShown = true
     @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack(alignment: .bottom) {
             WaveBackdrop(active: window.visualizerVisible, visualizerSurface: surface)
-                .task(id: centeredArtwork) { [centeredArtwork] in await surface.updateArtwork(centeredArtwork) }
+                .task(id: centeredArtwork) { [centeredArtwork] in await showArtwork(centeredArtwork) }
             if let url = centeredArtwork, WaveMetal.shared?.printPipeline == nil {
                 GeometryReader { proxy in
                     let side = min(320, min(proxy.size.width, proxy.size.height) * 0.34)
@@ -224,6 +226,20 @@ private struct Visualizer: View {
         }
     }
 
+    /// Runs until the image is in the wave or the track changes.
+    private func showArtwork(_ url: URL?) async {
+        artworkMissing = false
+        var delay = 2.0
+        while !Task.isCancelled {
+            let shown = await surface.updateArtwork(url)
+            guard !Task.isCancelled else { return }
+            artworkMissing = !shown
+            if shown { return }
+            try? await Task.sleep(for: .seconds(delay))
+            delay = min(delay * 2, 30)
+        }
+    }
+
     private var centeredArtwork: URL? {
         centerCover ? player.current?.coverURL(600) : nil
     }
@@ -232,7 +248,7 @@ private struct Visualizer: View {
         HStack(spacing: 36) {
             HStack(spacing: 14) {
                 if let track = player.current {
-                    if centeredArtwork == nil {
+                    if centeredArtwork == nil || artworkMissing {
                         CoverImage(url: track.coverURL(200), cornerRadius: 9)
                             .frame(width: 56, height: 56)
                             .clipShape(.rect(cornerRadius: 9))

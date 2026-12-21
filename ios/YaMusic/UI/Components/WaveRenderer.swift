@@ -107,23 +107,27 @@ final class WaveLayerView: WavePlatformView {
 
     // Called by a URL-keyed SwiftUI task. Let the old ink clear while the next
     // image loads, so a cache hit never puts two faces on top of one another.
-    func updateArtwork(_ url: URL?) async {
-        guard !Task.isCancelled else { return }
+    // `false` when the image could not be loaded and the wave is left without a cover.
+    func updateArtwork(_ url: URL?) async -> Bool {
+        guard !Task.isCancelled else { return true }
         guard let url, let metal = WaveMetal.shared, let pipeline = metal.printPipeline else {
             clearArtwork()
-            return
+            return true
         }
         let wait = artwork?.fadeOut() ?? 0
         async let pixels = WavePrint.load(url)
         if wait > 0, targetFPS > 0 {
             try? await Task.sleep(for: .seconds(wait))
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return true }
         clearArtwork()
-        guard let data = await pixels, !Task.isCancelled else { return }
+        let data = await pixels
+        guard !Task.isCancelled else { return true }
+        guard let data else { return false }
         artwork = WavePrint(device: metal.device, queue: metal.queue, pipeline: pipeline, pixels: data, fadeIn: targetFPS > 0)
         needsStill = true
         refresh()
+        return artwork != nil
     }
 
     private func clearArtwork() {
