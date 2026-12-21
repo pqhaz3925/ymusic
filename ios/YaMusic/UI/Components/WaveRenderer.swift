@@ -38,6 +38,12 @@ final class WaveMetal {
     let queue: any MTLCommandQueue
     let pipeline: any MTLRenderPipelineState
 
+    #if os(macOS)
+    lazy var printPipeline = (try? device.makeDefaultLibrary(bundle: .main)).flatMap {
+        WavePrint.pipeline(device: device, library: $0)
+    }
+    #endif
+
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
@@ -97,6 +103,36 @@ final class WaveLayerView: WavePlatformView {
     private var metalLayer: CAMetalLayer? { layer as? CAMetalLayer }
 
     #if os(macOS)
+    private var artwork: WavePrint?
+
+    // Called by a URL-keyed SwiftUI task. Let the old ink clear while the next
+    // image loads, so a cache hit never puts two faces on top of one another.
+    func updateArtwork(_ url: URL?) async {
+        guard !Task.isCancelled else { return }
+        guard let url, let metal = WaveMetal.shared, let pipeline = metal.printPipeline else {
+            clearArtwork()
+            return
+        }
+        let wait = artwork?.fadeOut() ?? 0
+        async let pixels = WavePrint.load(url)
+        if wait > 0, targetFPS > 0 {
+            try? await Task.sleep(for: .seconds(wait))
+        }
+        guard !Task.isCancelled else { return }
+        clearArtwork()
+        guard let data = await pixels, !Task.isCancelled else { return }
+        artwork = WavePrint(device: metal.device, queue: metal.queue, pipeline: pipeline, pixels: data, fadeIn: targetFPS > 0)
+        needsStill = true
+        refresh()
+    }
+
+    private func clearArtwork() {
+        guard artwork != nil else { return }
+        artwork = nil
+        needsStill = true
+        refresh()
+    }
+
     // Keep both drawables attached during the handoff. Only the motion travels between them.
     func inheritMotion(from source: WaveLayerView) {
         smoother = source.smoother
@@ -400,7 +436,15 @@ final class WaveLayerView: WavePlatformView {
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        #if os(macOS)
+        if let artwork {
+            artwork.bind(encoder, bounds: bounds.size, size: size, reveal: u.framing.w, animated: targetFPS > 0)
+        } else {
+            encoder.setRenderPipelineState(metal.pipeline)
+        }
+        #else
         encoder.setRenderPipelineState(metal.pipeline)
+        #endif
         encoder.setFragmentBytes(&u, length: MemoryLayout<WaveUniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()

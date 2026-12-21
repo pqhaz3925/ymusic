@@ -5,6 +5,7 @@
 //
 //   wave-stand dump   --pcm f32le-stereo-file --rate 44100 --fps 60 --from 0 --to 20 [--lead 0.5] [--chunk 4096]
 //       (CSV with one row per display frame, including low hits, ridge lights and section changes)
+//   wave-stand uniforms --pcm ... (binary fullscreen WaveUniforms, including both endpoints)
 //   wave-stand render --pcm ... --rate ... --fps 60 --from 5 --to 10 --size 1100x440 --shader WaveBlob.metal
 //       (raw BGRA frames on stdout)
 import CoreAudio
@@ -145,7 +146,7 @@ if mode == "render" {
     td.usage = [.renderTarget]
     td.storageMode = .shared
     texture = device.makeTexture(descriptor: td)
-} else {
+} else if mode != "uniforms" {
     print("t,level,bass,lowmid,highmid,treble,kick,snare,snap,drop,bpm,beatConf,melody,tension,punch,energy,flowSpeed,thunder,ridge,bolt,rawDb,lowDb,pulseBpm,extra")
 }
 
@@ -171,7 +172,12 @@ while true {
     if speed < 0 { speed += WaveSmoother.period * fps }
     prevFlow = smoother.flow
     if t >= from {
-        if mode == "render" {
+        if mode == "uniforms" {
+            var u = smoother.uniforms
+            u.view = SIMD4(Float(width), Float(height), 0, 0)
+            u.framing = SIMD4(0.15, 0, 0, 1)
+            withUnsafeBytes(of: &u) { FileHandle.standardOutput.write(Data($0)) }
+        } else if mode == "render" {
             autoreleasepool {
                 var u = smoother.uniforms
                 u.view = SIMD4(Float(width), Float(height), 0, 0)

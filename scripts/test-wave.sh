@@ -29,3 +29,11 @@ swiftc -swift-version 6 -default-isolation MainActor -parse-as-library \
   mac/YaMusicMac/Support/OtherAudio{Gate,Monitor,Tap}.swift \
   scripts/tests/OtherAudioRegression.swift -o "$tmp/other-audio"
 "$tmp/other-audio"
+
+# Check the Mac-only cover classifier with the same-file access used above.
+cat ios/YaMusic/UI/Components/CoverPalette.swift scripts/tests/WavePaletteTests.swift >"$tmp/Palette.swift"
+swiftc -swift-version 6 -default-isolation MainActor -parse-as-library \
+  -enable-upcoming-feature NonisolatedNonsendingByDefault "$tmp/Palette.swift" \
+  "$core"/Audio/{SpectrumAnalyzer,SpectrumSource,PlayheadClock}.swift \
+  ios/YaMusic/UI/Components/WaveDynamics.swift mac/YaMusicMac/Player/WavePalette.swift -o "$tmp/palette"
+"$tmp/palette"

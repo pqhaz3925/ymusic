@@ -46,6 +46,7 @@ struct WaveVertexOut {
     float4 position [[position]];
 };
 
+#ifndef WAVE_PRINT
 // Full-screen triangle, no vertex buffer.
 vertex WaveVertexOut waveVertex(uint vid [[vertex_id]]) {
     WaveVertexOut out;
@@ -53,6 +54,8 @@ vertex WaveVertexOut waveVertex(uint vid [[vertex_id]]) {
     out.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
     return out;
 }
+
+#endif
 
 // Interleaved gradient noise (Jimenez): high-frequency dither without visible grain or grid.
 static float ign(float2 p) {
@@ -222,7 +225,12 @@ static void addRollingStormWave(float4 ev, float2 p, float xSpan,
 
 // MARK: - Fragment
 
+#ifdef WAVE_PRINT
+fragment half4 printFragment(WaveVertexOut in [[stage_in]], constant WaveUniforms &u [[buffer(0)]],
+                             constant float4 &printSize [[buffer(1)]], texture2d<float> art [[texture(0)]]) {
+#else
 fragment half4 waveFragment(WaveVertexOut in [[stage_in]], constant WaveUniforms &u [[buffer(0)]]) {
+#endif
     float2 position = in.position.xy;
     float2 size = max(u.view.xy, float2(1.0));
     float aspect = size.x / size.y;
@@ -262,6 +270,16 @@ fragment half4 waveFragment(WaveVertexOut in [[stage_in]], constant WaveUniforms
     // Steady camera (no rubber-band zoom in-and-out on beats).
     float2 p = uv - centre;
     float xSpan = max(0.42 * aspect, 0.32);
+#ifdef WAVE_PRINT
+    float2 printCoord = (position - printSize.zw) * (2.0 / printSize.x);
+#if defined(WAVE_PRINT_DRIFT)
+    printCoord = carryPrint(printCoord,u.ink);
+#endif
+    // Divert the existing folds gently around the print. Vanishes on exit.
+    float2 corner = max(abs(printCoord) - 0.57, 0.0);
+    float pressure = exp(-0.74 * dot(corner,corner));
+    p -= printCoord * (0.12 * printSize.x / size.y) * pressure * printSize.y;
+#endif
 
     // 1. Spilled-paint double-gyre curl: two slowly wandering counter-rotating eddies gently
     // swirl the medium in all directions like poured liquid pigment mixing inside storm clouds
@@ -475,6 +493,22 @@ fragment half4 waveFragment(WaveVertexOut in [[stage_in]], constant WaveUniforms
     lin += mix(rimTint, float3(1.0), 0.22) * cloudMask * cloudMask * (1.15 * thunderRim);
     lin += brightRimTint * cloudMask * cloudMask * (1.15 * ridgeFlash + 1.05 * waveRim);
 
+    // On silver prints, bend the mirrored light with the actual fold.
+    // Fade out with palette saturation during the existing track transition.
+    float sat2 = max(max(dot(u.lab0.yz,u.lab0.yz),dot(u.lab1.yz,u.lab1.yz)),
+                     max(dot(u.lab2.yz,u.lab2.yz),dot(u.lab3.yz,u.lab3.yz)));
+    float metal = (1.0 - smoothstep(0.0016,0.0081,sat2)) * smoothstep(0.50,0.69,vivid.x-deep.x);
+    if (metal > 0.0) {
+        float seam = s - (0.66 + 0.14*bend + 0.072*(a-b));
+        float facet = exp(-abs(seam) / (aa + (seam < 0.0 ? 0.078 : 0.018)));
+        float glancing = 0.28 + 0.72*smoothstep(-0.74,0.94,reflection);
+        float glint = (0.34+0.52*glancing)*rimCore + 0.56*facet*glancing*resolved*(1.0-over);
+        float3 mirror = mix(accentLin,float3(1.0),0.26);
+        float3 steel = lin * (0.67 + 0.45*body) + mirror * glint * cloudMask * cloudMask
+                     * intensity * (0.77 + 0.28*melody + 0.35*punch);
+        lin = mix(lin,steel,metal);
+    }
+
     // Gentle highlight compression: preserves rich vivid colour in bright peaks without washing out text.
     float peakCh = max(lin.r, max(lin.g, lin.b));
     if (peakCh > 0.80) {
@@ -484,6 +518,11 @@ fragment half4 waveFragment(WaveVertexOut in [[stage_in]], constant WaveUniforms
     lin *= dim;
 
     float3 rgb = linearToSrgb(lin);
+
+#ifdef WAVE_PRINT
+    rgb = wetPrint(art, printCoord, rgb, q, dye, u.fluid, u.ink, f, ramp, body, metal,
+                   printSize.y, rimLight, thunderInner + ridgeFlash + waveRim + 0.65 * totalWash);
+#endif
 
     // 1-LSB triangular IGN dither on lit pixels only (pure black stays pure black).
     float d1 = ign(position), d2 = ign(position + float2(47.0, 17.0));

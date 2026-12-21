@@ -26,7 +26,7 @@ PCM="$(mktemp)"
 trap 'rm -f "$PCM"' EXIT
 ffmpeg -v error -y -i "$AUDIO" -map 0:a:0 -ac 2 -f f32le "$PCM"
 case "$MODE" in
-  dump) "$BIN" dump --pcm "$PCM" --rate "$RATE" "$@" ;;
+  dump|uniforms) "$BIN" "$MODE" --pcm "$PCM" --rate "$RATE" "$@" ;;
   clip)
     MP4="$1"; shift
     FROM=0; TO=20; FPS=60; SIZE=1100x440

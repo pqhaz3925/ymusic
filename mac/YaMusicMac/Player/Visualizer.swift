@@ -167,7 +167,8 @@ private struct Visualizer: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             WaveBackdrop(active: window.visualizerVisible, visualizerSurface: surface)
-            if let url = centeredArtwork {
+                .task(id: centeredArtwork) { [centeredArtwork] in await surface.updateArtwork(centeredArtwork) }
+            if let url = centeredArtwork, WaveMetal.shared?.printPipeline == nil {
                 GeometryReader { proxy in
                     let side = min(320, min(proxy.size.width, proxy.size.height) * 0.34)
                     CoverImage(url: url, cornerRadius: side * 0.065)
